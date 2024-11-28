@@ -386,7 +386,7 @@ class SPDAP_Finite:
                 f"{k}: Phi_gap {x_dict['Phi_value']/self.M:.3E}, alternative_beta: {self.alpha / np.linalg.norm(rho)}, support {active_dict['expressions']}"
             )
         logging.info(
-            f"LGCG converged in {k} iterations to tolerance {tol:.3E} with confidence {confidence} and final sparsity of {len(u)}"
+            f"SGCG converged in {k} iterations to tolerance {tol:.3E} with confidence {confidence} and final sparsity of {len(u)}"
         )
         # Rescale the solution
         for ind, pos in enumerate(active_dict["norms"]):
