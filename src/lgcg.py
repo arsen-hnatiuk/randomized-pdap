@@ -325,12 +325,15 @@ class LGCG:
                 new_coefficients.append(c)
         return Measure(new_support, new_coefficients)
 
-    def solve(self, tol: float) -> tuple:
-        u = Measure()
-        u_plus_tilde = Measure()
-        u_plus_hat = Measure()
+    def solve(self, tol: float, u_0: Measure = Measure()) -> tuple:
+        u = u_0 * 1
+        u_plus_tilde = u_0 * 1
+        u_plus_hat = u_0 * 1
         p_u = self.p(u)
-        max_P_A = 0
+        if len(u.coefficients):
+            max_P_A = max([abs(p_u(x)) for x in u.support])
+        else:
+            max_P_A = 0
         true_Psi = self.Psi(u, p_u)
         epsilon = 0.5 * self.j(u) / self.M
         Psi_k = self.gamma * self.sigma / (5 * self.norm_K_star**2 * self.L**2)

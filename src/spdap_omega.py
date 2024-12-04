@@ -1,6 +1,10 @@
 import numpy as np
 import scipy as sp
 import logging
+import multiprocess
+import time
+import dill
+import itertools
 from typing import Callable
 from lib.ssn import SSN
 from lib.measure import Measure
@@ -67,7 +71,7 @@ class SPDAP_Omega:
         return size
 
     def sample_omega(self, size: int) -> np.ndarray:
-        # Generate a uniform sample of size `size` in Omega
+        # Generate a uniform sample of shape (size,self.Omega.shape[0]) in Omega
         columns = []
         for bounds in self.Omega:
             columns.append(
@@ -75,19 +79,21 @@ class SPDAP_Omega:
             )
         return np.concatenate(columns, axis=1)
 
-    def get_mu(self, u: Measure) -> tuple:
-        mu_tilde = self.M
-        mu_bar = 0
+    def get_nu(self, u: Measure, p_u: Callable) -> tuple:
+        nu_tilde = self.M
+        nu_bar = 0
         for x in u.support:
-            current_mu = 0
+            current_nu = 0
             for pos, coef in zip(u.support, u.coefficients):
-                if np.linalg.norm(x[0] - pos[0]) < 2 * self.R:
-                    current_mu += np.abs(coef)
-            if current_mu > mu_bar:
-                mu_bar = current_mu
-            if current_mu < mu_tilde:
-                mu_tilde = current_mu
-        return mu_tilde, mu_bar
+                if np.linalg.norm(x[0] - pos[0]) < 2 * self.R and np.sign(
+                    coef
+                ) == np.sign(p_u(pos)):
+                    current_nu += np.abs(coef)
+            if current_nu > nu_bar:
+                nu_bar = current_nu
+            if current_nu < nu_tilde:
+                nu_tilde = current_nu
+        return nu_tilde, nu_bar
 
     def get_incumbent(self, u: Measure, p_u: Callable) -> tuple:
         incumbent_x = self.sample_omega(1)[0]
@@ -143,40 +149,51 @@ class SPDAP_Omega:
         lipschitz: float,
         confidence: float,
     ) -> tuple:
+        evaluate_p = lambda x: np.abs(p_u(x))
         nu_u = (self.Omega[0][1] - self.Omega[0][0]) / 100
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         while phi_ux < 3 * self.M * lipschitz * nu_u:
+            now = time.time()
             if self.M * lipschitz * nu_u < 0.25 * tol:
                 logging.info("Optimality reached.")
                 return incumbent_x, True, phi_ux
             nu_u /= 2
             N_u = self.get_sample_size(confidence, nu_u)
             sample = self.sample_omega(N_u)
-            for x in sample:
-                P_value = np.abs(p_u(x))
+            # batches = np.array_split(sample, N_u // 16)
+            # for batch in batches:
+            # tasks = []
+            # for x in batch:
+            #     tasks.append(asyncio.create_task(self.evaluate_p(p_u, x)))
+            # P_values = await asyncio.gather(*tasks)
+            with multiprocess.Pool() as pool:
+                P_values = pool.map(evaluate_p, sample)
+            for x, P_value in zip(sample, P_values):
                 if P_value > incumbent_value:
                     incumbent_x = x.copy()
                     incumbent_value = P_value
                     phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. Incumbent value: {incumbent_value:.3E}, mesh size: {nu_u:.3E}, sample size: {N_u}"
+                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {nu_u:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
         return incumbent_x, False, phi_ux
 
-    def construct_v_tilde(self, u: Measure, x_k: np.ndarray) -> Measure:
+    def construct_v_check(self, u: Measure, p_u: Callable, x_k: np.ndarray) -> Measure:
         new_support = []
         new_coefficients = []
-        mu = 0
+        nu = 0
         for pos, coef in zip(u.support, u.coefficients):
-            if np.linalg.norm(pos[0] - x_k[0]) > 2 * self.R:
+            if np.linalg.norm(pos[0] - x_k[0]) > 2 * self.R and np.sign(
+                coef
+            ) == np.sign(p_u(pos)):
                 new_support.append(pos)
                 new_coefficients.append(coef)
             else:
-                mu += coef
+                nu += np.abs(coef)
         new_support.append(x_k)
-        new_coefficients.append(mu)
+        new_coefficients.append(nu * np.sign(p_u(x_k)))
         return Measure(new_support, new_coefficients)
 
     def solve(
@@ -244,22 +261,22 @@ class SPDAP_Omega:
 
             # Construct accelerated step
             if len(u.coefficients):
-                mu_tilde, mu_bar = self.get_mu(u)
-                v_tilde = self.construct_v_tilde(u, x_k)
-                eta_tilde = min(
+                nu_tilde, nu_bar = self.get_nu(u, p_u)
+                v_check = self.construct_v_check(u, p_u, x_k)
+                eta_check = min(
                     1,
-                    mu_tilde
+                    nu_tilde
                     * self.theta
-                    / (160 * (self.L**2) * self.norm_K_star * mu_bar**2),
-                )  # CHECK THE SIGN IN THE ELEMENTS THAT FORM MU!!!
-                u_tilde = u * (1 - eta_tilde) + v_tilde * eta_tilde
+                    / (160 * (self.L**2) * self.norm_K_star * nu_bar**2),
+                )
+                u_check = u * (1 - eta_check) + v_check * eta_check
             else:
-                u_tilde = u_hat * 1
+                u_check = u_hat * 1
 
-            if self.j(u_hat) < self.j(u_tilde):
+            if self.j(u_hat) < self.j(u_check):
                 u_plus = u_hat * 1
             else:
-                u_plus = u_tilde * 1
+                u_plus = u_check * 1
             k += 1
         logging.info(
             f"SGCG converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
