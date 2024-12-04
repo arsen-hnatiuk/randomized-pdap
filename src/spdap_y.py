@@ -2,6 +2,7 @@ import numpy as np
 import scipy as sp
 import pandas as pd
 import logging
+import time
 from sissopp import FeatureSpace
 from sissopp.py_interface import import_dataframe
 from lib.default_values import *
@@ -14,6 +15,177 @@ logging.basicConfig(
 
 class SPDAP_Finite:
     # An implementation of the stochastic sampling approach to finite SPDAP
+
+    def __init__(
+        self,
+        alpha: float,
+        target: np.ndarray,
+        K: np.ndarray,
+    ) -> None:
+        K = np.append(
+            K,
+            np.ones((K.shape[0], 1)),
+            axis=1,
+        )  # Adding a constant term
+        self.K_norms = np.linalg.norm(K, axis=0)
+        self.K_norms[self.K_norms == 0] = 1  # Avoid division by zero
+        self.K_transpose = np.array(
+            [row / norm for row, norm in zip(K.T, self.K_norms)]
+        )
+        self.K = np.transpose(self.K_transpose)
+        self.size = self.K_transpose.shape[0]
+        self.target_norm = np.linalg.norm(target)
+        self.target = target / self.target_norm
+        self.f = get_default_f(self.K, self.target)
+        self.alpha = alpha
+        self.g = get_default_g(self.alpha)
+        self.L = 1
+        self.norm_K = np.max(
+            [np.linalg.norm(row) for row in np.transpose(self.K)]
+        )  # the 2,inf norm of K* = the 1,2 norm of K
+        self.u_0 = np.eye(1, self.K.shape[1], self.K.shape[1] - 1)[
+            0
+        ]  # Only the constatn term
+        self.j = lambda u: self.f(u) + self.g(u)
+        self.M = self.j(self.u_0) / self.alpha  # Bound on the norm of iterates
+        self.C = 4 * self.L * self.M**2 * self.norm_K**2  # Smoothness constant
+        self.machine_precision = 1e-11
+
+    def get_rho(self, K: np.ndarray, u: np.ndarray) -> np.ndarray:
+        inner = np.matmul(K, u)
+        if not inner.shape[0]:
+            inner = np.array([0] * len(self.target))
+        return inner - self.target
+
+    def q(self, u: np.ndarray, rho: np.ndarray, support: np.ndarray) -> float:
+        # \alpha||u||_1-<u,p_u>
+        left = self.g(u)
+        right = -self.K_transpose[support] @ rho @ u[support]
+        return left - right
+
+    def get_sample_size(self, confidence: float, mesh: float) -> int:
+        beta = 1 - (mesh**2) / 2  # cos of the angle describing the spherical cap
+        n = 0.5 * (len(self.target) - 1)
+        sin_square = np.sin(np.arccos(beta)) ** 2
+        proportion = 0.5 * sp.special.betainc(
+            n, 0.5, sin_square
+        )  # Area of cap/Area of sphere
+        inner_part_original = 1 - proportion
+        inner_part = inner_part_original**2
+        size = 2
+        while inner_part > 1 - confidence:
+            size += 1
+            if size == self.size:
+                return size  # Must sample all points
+            inner_part *= inner_part_original
+        return size
+
+    def get_incumbent(self, support: np.ndarray, rho: np.ndarray) -> tuple:
+        incumbent_x = np.random.choice(self.size, 1)[0]
+        incumbent_value = np.abs(self.K_transpose[incumbent_x] @ rho)
+        for pos in support:
+            P_value = np.abs(self.K_transpose[pos] @ rho)
+            if P_value > incumbent_value:
+                incumbent_x = pos
+                incumbent_value = P_value
+        return incumbent_x, incumbent_value
+
+    def sample_x_k(
+        self,
+        support: np.ndarray,
+        rho: np.ndarray,
+        q_u: float,
+        tol: float,
+        lipschitz: float,
+        confidence: float,
+    ) -> tuple:
+        mesh = 1
+        incumbent_x, incumbent_value = self.get_incumbent(support, rho)
+        phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+        N_u = 1
+        while phi_ux < 3 * self.M * lipschitz * mesh:
+            now = time.time()
+            if self.M * lipschitz * mesh < 0.25 * tol:
+                logging.info("Optimality reached.")
+                return incumbent_x, True, phi_ux
+            elif N_u == self.size:
+                if phi_ux < tol:
+                    logging.info("Optimality reached.")
+                    return incumbent_x, True, phi_ux
+                else:
+                    logging.info("Sampling complete: all points sampled.")
+                    return incumbent_x, False, phi_ux
+            mesh /= 2
+            N_u = self.get_sample_size(confidence, mesh)
+            if N_u == self.size:
+                sample = list(range(self.size))
+                P_values = np.abs(self.K_transpose @ rho)
+            else:
+                sample = np.random.choice(self.size, N_u, replace=False)
+                P_values = np.abs(self.K_transpose[sample] @ rho)
+            pre_tentative_x = np.argmax(P_values)  # index in sample
+            tentative_x = sample[pre_tentative_x]  # Index in K
+            tentative_value = P_values[pre_tentative_x]
+            if tentative_value > incumbent_value:
+                incumbent_x = tentative_x
+                incumbent_value = tentative_value
+                phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+            logging.info(
+                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
+            )
+        logging.info("Sampling comlete.")
+        return incumbent_x, False, phi_ux
+
+    def solve_exact(self, tol: float, confidence: float) -> dict:
+        start_time = time.time()
+        u = self.u_0
+        support = np.where(u != 0)[0]
+        rho = self.get_rho(self.K[:, support], u[support])
+        p_u = lambda x: -self.K_transpose[x] @ rho
+        lipschitz = np.linalg.norm(rho)  # Lipschitz constant of P_k
+        q_u = self.q(u, rho, support)
+        k = 1
+        while True:
+            x_k, stop, phi_bound = self.sample_x_k(
+                support, rho, q_u, tol, lipschitz, confidence
+            )
+            logging.info(f"{k}: Phi bound {phi_bound:.3E}, support {support}")
+            if stop:
+                break
+            eta = 4 / (k + 5)
+            v = self.M * np.sign(p_u(x_k)) * np.eye(1, self.K.shape[1], x_k)[0]
+            u_plus = (1 - eta) * u + eta * v
+
+            # Low-dimensional optimization
+            support_extended = np.where(u_plus != 0)[0]
+            K_support = self.K[:, support_extended]
+            ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
+            u_raw = ssn.solve(tol=self.machine_precision, u_0=u[support_extended])
+            u_raw[np.abs(u_raw) < self.machine_precision] = 0
+
+            u = np.zeros(len(u))
+            for ind, pos in enumerate(support_extended):
+                u[pos] = u_raw[ind]
+            support = np.where(u != 0)[0]
+            rho = self.get_rho(self.K[:, support], u[support])
+            p_u = lambda x: -self.K_transpose[x] @ rho
+            lipschitz = np.linalg.norm(rho)  # Lipschitz constant of P_k
+            q_u = self.q(u, rho, support)
+
+            k += 1
+        logging.info(
+            f"LGCG converged in {k} iterations and {time.time()-start_time:.3f}s to tolerance {tol:.3E} with final sparsity of {len(support)}"
+        )
+        # Rescale the solution
+        for ind, pos in enumerate(self.K_norms):
+            u[ind] /= pos
+        u = u * self.target_norm
+
+        return {"u": u[support], "support": support}
+
+
+class SPDAP_Finite_Generator:
+    # An implementation of the stochastic sampling approach to Rung 3 SPDAP
 
     def __init__(
         self,
@@ -432,5 +604,5 @@ if __name__ == "__main__":
     )
     feature_generator = lambda: FeatureSpace(feature_inputs)
     target = pd.read_csv("data/thermal_conductivity_data.csv")["log kappa_L"].to_numpy()
-    exp = SPDAP_Finite(0.1, target, feature_generator)
+    exp = SPDAP_Finite_Generator(0.1, target, feature_generator)
     exp.solve_exact(tol=0.001, confidence=0.999)

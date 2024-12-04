@@ -114,15 +114,15 @@ class SPDAP_Omega:
         lipschitz: float,
     ) -> tuple:
         # 1D adaptive grid optimization
-        nu_u = (self.Omega[0][1] - self.Omega[0][0]) / 100
+        mesh = (self.Omega[0][1] - self.Omega[0][0]) / 100
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         point_counter = 0
-        while phi_ux < 3 * self.M * lipschitz * nu_u:
-            if self.M * lipschitz * nu_u < 0.25 * tol:
+        while phi_ux < 3 * self.M * lipschitz * mesh:
+            if self.M * lipschitz * mesh < 0.25 * tol:
                 logging.info("Optimality reached.")
                 return incumbent_x, True, phi_ux
-            nu_u /= 2
+            mesh /= 2
             x = np.array([self.Omega[0][0]])
             while x[0] < self.Omega[0][1]:
                 point_counter += 1
@@ -131,12 +131,12 @@ class SPDAP_Omega:
                     incumbent_x = x.copy()
                     incumbent_value = P_value
                 jump_size = np.array(
-                    [max(nu_u, (incumbent_value - P_value) / lipschitz)]
+                    [max(mesh, (incumbent_value - P_value) / lipschitz)]
                 )
                 x += jump_size
             phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         logging.info(
-            f"Construction step complete. Optimal value: {incumbent_value:.3E}, mesh size: {nu_u:.3E}, evaluated points: {point_counter}"
+            f"Construction step complete. Optimal value: {incumbent_value:.3E}, mesh size: {mesh:.3E}, evaluated points: {point_counter}"
         )
         return incumbent_x, False, phi_ux
 
@@ -150,16 +150,16 @@ class SPDAP_Omega:
         confidence: float,
     ) -> tuple:
         evaluate_p = lambda x: np.abs(p_u(x))
-        nu_u = (self.Omega[0][1] - self.Omega[0][0]) / 100
+        mesh = (self.Omega[0][1] - self.Omega[0][0]) / 100
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
-        while phi_ux < 3 * self.M * lipschitz * nu_u:
+        while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
-            if self.M * lipschitz * nu_u < 0.25 * tol:
+            if self.M * lipschitz * mesh < 0.25 * tol:
                 logging.info("Optimality reached.")
                 return incumbent_x, True, phi_ux
-            nu_u /= 2
-            N_u = self.get_sample_size(confidence, nu_u)
+            mesh /= 2
+            N_u = self.get_sample_size(confidence, mesh)
             sample = self.sample_omega(N_u)
             # batches = np.array_split(sample, N_u // 16)
             # for batch in batches:
@@ -175,7 +175,7 @@ class SPDAP_Omega:
                     incumbent_value = P_value
                     phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {nu_u:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
+                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
         return incumbent_x, False, phi_ux
