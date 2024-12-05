@@ -17,10 +17,7 @@ class SPDAP_Finite:
     # An implementation of the stochastic sampling approach to finite SPDAP
 
     def __init__(
-        self,
-        alpha: float,
-        target: np.ndarray,
-        K: np.ndarray,
+        self, alpha: float, target: np.ndarray, K: np.ndarray, R: float = 0.5
     ) -> None:
         K = np.append(
             K,
@@ -40,6 +37,7 @@ class SPDAP_Finite:
         self.alpha = alpha
         self.g = get_default_g(self.alpha)
         self.L = 1
+        self.R = R
         self.norm_K = np.max(
             [np.linalg.norm(row) for row in np.transpose(self.K)]
         )  # the 2,inf norm of K* = the 1,2 norm of K
@@ -49,6 +47,7 @@ class SPDAP_Finite:
         self.j = lambda u: self.f(u) + self.g(u)
         self.M = self.j(self.u_0) / self.alpha  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K**2  # Smoothness constant
+        self.index_mapping = np.array([])
         self.machine_precision = 1e-11
 
     def get_rho(self, K: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -68,7 +67,7 @@ class SPDAP_Finite:
         n = 0.5 * (len(self.target) - 1)
         sin_square = np.sin(np.arccos(beta)) ** 2
         proportion = 0.5 * sp.special.betainc(
-            n, 0.5, sin_square
+            0.5, 0.5, sin_square
         )  # Area of cap/Area of sphere
         inner_part_original = 1 - proportion
         inner_part = inner_part_original**2
@@ -123,6 +122,24 @@ class SPDAP_Finite:
             else:
                 sample = np.random.choice(self.size, N_u, replace=False)
                 P_values = np.abs(self.K_transpose[sample] @ rho)
+            # # Start
+            # sorted_args = np.argsort(P_values)[::-1][: 2 * len(support)]
+            # distances = []
+            # for arg in sorted_args:
+            #     dstcs = [
+            #         np.linalg.norm(self.K_transpose[arg] - self.K_transpose[pos])
+            #         for pos in support
+            #     ]
+            #     distances.append(np.min(dstcs))
+            # logging.info(
+            #     "----------------------------------------------------------------------------"
+            # )
+            # logging.info(np.array(distances))
+            # logging.info(np.sort(P_values)[::-1][: 2 * len(support)])
+            # logging.info(
+            #     "----------------------------------------------------------------------------"
+            # )
+            # # End
             pre_tentative_x = np.argmax(P_values)  # index in sample
             tentative_x = sample[pre_tentative_x]  # Index in K
             tentative_value = P_values[pre_tentative_x]
@@ -134,10 +151,27 @@ class SPDAP_Finite:
                 f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
+        logging.info(np.sort(P_values)[::-1][: len(support) + 5])
         return incumbent_x, False, phi_ux
 
-    def solve_exact(self, tol: float, confidence: float) -> dict:
+    def reduce_K(self, support: np.ndarray) -> None:
+        # Screen through the features and keep only those that are within the R-ball of the support
+        min_dist = lambda x: np.min(
+            [np.linalg.norm(x - self.K_transpose[pos]) for pos in support]
+        )
+        distances = np.array([min_dist(row) for row in self.K_transpose])
+        selected = np.where(distances < self.R)[0]
+        self.index_mapping = selected
+        self.K_transpose = self.K_transpose[selected]
+        self.K_norms = self.K_norms[selected]
+        self.K = np.transpose(self.K_transpose)
+        self.size = self.K_transpose.shape[0]
+
+    def solve_exact(
+        self, tol: float, confidence: float, local_precision: float = 1e-3
+    ) -> dict:
         start_time = time.time()
+        adapted = False
         u = self.u_0
         support = np.where(u != 0)[0]
         rho = self.get_rho(self.K[:, support], u[support])
@@ -163,10 +197,19 @@ class SPDAP_Finite:
             u_raw = ssn.solve(tol=self.machine_precision, u_0=u[support_extended])
             u_raw[np.abs(u_raw) < self.machine_precision] = 0
 
-            u = np.zeros(len(u))
+            u = np.zeros(self.size)
             for ind, pos in enumerate(support_extended):
                 u[pos] = u_raw[ind]
             support = np.where(u != 0)[0]
+            if phi_bound < local_precision and not adapted:
+                # adapt to new K
+                self.reduce_K(support)
+                u_new = np.zeros(self.size)
+                for ind, pos in enumerate(self.index_mapping):
+                    u_new[ind] = u[pos]
+                u = u_new
+                adapted = True
+
             rho = self.get_rho(self.K[:, support], u[support])
             p_u = lambda x: -self.K_transpose[x] @ rho
             lipschitz = np.linalg.norm(rho)  # Lipschitz constant of P_k
