@@ -30,6 +30,7 @@ class SPDAP_Finite:
             [row / norm for row, norm in zip(K.T, self.K_norms)]
         )
         self.K = np.transpose(self.K_transpose)
+        self.original_size = self.K_transpose.shape[0]
         self.size = self.K_transpose.shape[0]
         self.target_norm = np.linalg.norm(target)
         self.target = target / self.target_norm
@@ -47,7 +48,7 @@ class SPDAP_Finite:
         self.j = lambda u: self.f(u) + self.g(u)
         self.M = self.j(self.u_0) / self.alpha  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K**2  # Smoothness constant
-        self.index_mapping = np.array([])
+        self.index_mapping = np.array(range(self.size))
         self.machine_precision = 1e-11
 
     def get_rho(self, K: np.ndarray, u: np.ndarray) -> np.ndarray:
@@ -150,8 +151,9 @@ class SPDAP_Finite:
             logging.info(
                 f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
             )
-        logging.info("Sampling comlete.")
-        logging.info(np.sort(P_values)[::-1][: len(support) + 5])
+        logging.info(
+            f"Sampling comlete. Mesh constant: {3 * self.M * lipschitz * mesh:.3E}"
+        )
         return incumbent_x, False, phi_ux
 
     def reduce_K(self, support: np.ndarray) -> None:
@@ -161,11 +163,12 @@ class SPDAP_Finite:
         )
         distances = np.array([min_dist(row) for row in self.K_transpose])
         selected = np.where(distances < self.R)[0]
-        self.index_mapping = selected
+        self.index_mapping = self.index_mapping[selected]
         self.K_transpose = self.K_transpose[selected]
         self.K_norms = self.K_norms[selected]
         self.K = np.transpose(self.K_transpose)
         self.size = self.K_transpose.shape[0]
+        logging.info(f"K reduced. New size: {self.size}")
 
     def solve_exact(
         self, tol: float, confidence: float, local_precision: float = 1e-3
@@ -208,6 +211,7 @@ class SPDAP_Finite:
                 for ind, pos in enumerate(self.index_mapping):
                     u_new[ind] = u[pos]
                 u = u_new
+                support = np.where(u != 0)[0]
                 adapted = True
 
             rho = self.get_rho(self.K[:, support], u[support])
@@ -224,7 +228,13 @@ class SPDAP_Finite:
             u[ind] /= pos
         u = u * self.target_norm
 
-        return {"u": u[support], "support": support}
+        # Reformat to original size
+        u_original = np.zeros(self.original_size)
+        support_original = self.index_mapping[support]
+        for ind, pos in enumerate(self.index_mapping):
+            u_original[pos] = u[ind]
+
+        return {"u": u[support], "support": support_original}
 
 
 class SPDAP_Finite_Generator:
