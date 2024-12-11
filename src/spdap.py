@@ -3,8 +3,6 @@ import scipy as sp
 import logging
 import multiprocess
 import time
-import dill
-import itertools
 from typing import Callable
 from lib.ssn import SSN
 from lib.measure import Measure
@@ -14,15 +12,17 @@ logging.basicConfig(
 )
 
 
-class SPDAP_Omega:
+class SPDAP:
     # An implementation of the stochastic Omega sampling approach to finite SPDAP
 
     def __init__(
         self,
         alpha: float,
         Omega: np.ndarray,
+        Y: np.ndarray,
         target: np.ndarray,
-        k: Callable,
+        kappa: Callable,
+        inverse_kappa: Callable,
         g: Callable,
         f: Callable,
         p: Callable,
@@ -34,7 +34,8 @@ class SPDAP_Omega:
         sigma: float,
     ) -> None:
         self.target = target
-        self.k = k
+        self.kappa = kappa
+        self.inverse_kappa = inverse_kappa  # Only for Y sampling
         self.f = f
         self.g = g
         self.p = p
@@ -43,25 +44,28 @@ class SPDAP_Omega:
         self.sigma = sigma
         self.theta = theta
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
+        self.Y = Y
         self.p_lipschitz = norm_K_star_L
         self.norm_K_star = norm_K_star
         self.L = 1
         self.gamma = gamma
         self.u_0 = Measure()
         self.j = lambda u: self.f(u) + self.g(u.coefficients)
-        self.rho = lambda u: u.duality_pairing(k) - self.target
+        self.rho = lambda u: u.duality_pairing(self.kappa) - self.target
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
-        self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.c = self.norm_K_star * self.L / np.sqrt(self.gamma)
         self.machine_precision = 1e-12
 
-    def get_sample_size(self, confidence: float, nu: float) -> int:
-        # Sample size for a uniform distribution in Omega
-        dims = self.Omega.shape[0]
+    def get_sample_size(
+        self, confidence: float, mesh: float, sample_region: str
+    ) -> int:
+        # Sample size for a uniform distribution in the given sampling region
+        domain = self.Y if sample_region == "Y" else self.Omega
+        dims = domain.shape[0]
         total_vol = 1
-        for bounds in self.Omega:
+        for bounds in domain:
             total_vol *= bounds[1] - bounds[0]
-        area_vol = np.pi ** (dims / 2) * nu**dims / sp.special.gamma(dims / 2 + 1)
+        area_vol = np.pi ** (dims / 2) * mesh**dims / sp.special.gamma(dims / 2 + 1)
         inner_part_original = 1 - area_vol / total_vol
         inner_part = inner_part_original
         size = 1
@@ -70,14 +74,16 @@ class SPDAP_Omega:
             inner_part *= inner_part_original
         return size
 
-    def sample_omega(self, size: int) -> np.ndarray:
-        # Generate a uniform sample of shape (size,self.Omega.shape[0]) in Omega
+    def sample_domain(self, size: int, sample_region: str) -> np.ndarray:
+        # Generate a uniform sample of shape (size,domain.shape[0]) in the given domain
+        domain = self.Y if sample_region == "Y" else self.Omega
         columns = []
-        for bounds in self.Omega:
+        for bounds in domain:
             columns.append(
                 np.random.sample((size, 1)) * (bounds[1] - bounds[0]) + bounds[0]
             )
-        return np.concatenate(columns, axis=1)
+        matrix = np.concatenate(columns, axis=1)
+        return matrix
 
     def get_nu(self, u: Measure, p_u: Callable) -> tuple:
         nu_tilde = self.M
@@ -95,8 +101,10 @@ class SPDAP_Omega:
                 nu_tilde = current_nu
         return nu_tilde, nu_bar
 
-    def get_incumbent(self, u: Measure, p_u: Callable) -> tuple:
-        incumbent_x = self.sample_omega(1)[0]
+    def get_incumbent(self, u: Measure, p_u: Callable, sample_region: str) -> tuple:
+        incumbent_x = self.sample_domain(1, sample_region)[0]
+        if sample_region == "Y":
+            incumbent_x = self.inverse_kappa(incumbent_x)
         incumbent_value = np.abs(p_u(incumbent_x))
         for pos in u.support:
             P_value = np.abs(p_u(pos))
@@ -109,13 +117,16 @@ class SPDAP_Omega:
         self,
         u: Measure,
         p_u: Callable,
+        rho: np.ndarray,
         q_u: float,
         tol: float,
         lipschitz: float,
+        sample_region: str,
     ) -> tuple:
         # 1D adaptive grid optimization
-        mesh = (self.Omega[0][1] - self.Omega[0][0]) / 100
-        incumbent_x, incumbent_value = self.get_incumbent(u, p_u)
+        domain = self.Y if sample_region == "Y" else self.Omega
+        mesh = (domain[0][1] - domain[0][0]) / 100
+        incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         point_counter = 0
         while phi_ux < 3 * self.M * lipschitz * mesh:
@@ -123,10 +134,12 @@ class SPDAP_Omega:
                 logging.info("Optimality reached.")
                 return incumbent_x, True, phi_ux
             mesh /= 2
-            x = np.array([self.Omega[0][0]])
-            while x[0] < self.Omega[0][1]:
+            x = np.array([domain[0][0]])
+            while x[0] < domain[0][1]:
                 point_counter += 1
-                P_value = np.abs(p_u(x))
+                P_value = (
+                    np.abs(p_u(x)) if sample_region == "Omega" else np.abs(x @ rho)
+                )
                 if P_value > incumbent_value:
                     incumbent_x = x.copy()
                     incumbent_value = P_value
@@ -144,38 +157,44 @@ class SPDAP_Omega:
         self,
         u: Measure,
         p_u: Callable,
+        rho: np.ndarray,
         q_u: float,
         tol: float,
         lipschitz: float,
         confidence: float,
+        sample_region: str,
     ) -> tuple:
-        evaluate_p = lambda x: np.abs(p_u(x))
-        mesh = (self.Omega[0][1] - self.Omega[0][0]) / 100
-        incumbent_x, incumbent_value = self.get_incumbent(u, p_u)
+        # evaluate_p = lambda x: self.kappa(x)
+        domain = self.Y if sample_region == "Y" else self.Omega
+        mesh = (domain[0][1] - domain[0][0]) / 10
+        incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
             if self.M * lipschitz * mesh < 0.25 * tol:
-                logging.info("Optimality reached.")
+                logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
                 return incumbent_x, True, phi_ux
             mesh /= 2
-            N_u = self.get_sample_size(confidence, mesh)
-            sample = self.sample_omega(N_u)
-            # batches = np.array_split(sample, N_u // 16)
-            # for batch in batches:
-            # tasks = []
-            # for x in batch:
-            #     tasks.append(asyncio.create_task(self.evaluate_p(p_u, x)))
-            # P_values = await asyncio.gather(*tasks)
-            with multiprocess.Pool() as pool:
-                P_values = pool.map(evaluate_p, sample)
-            for x, P_value in zip(sample, P_values):
-                if P_value > incumbent_value:
-                    incumbent_x = x.copy()
-                    incumbent_value = P_value
-                    phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+            N_u = self.get_sample_size(confidence, mesh, sample_region)
+            sample = self.sample_domain(N_u, sample_region)
+            if sample_region == "Y":
+                features = sample
+                P_values = np.abs(np.array(features) @ rho)
+            else:  # Sampling over Omega
+                with multiprocess.Pool() as pool:
+                    features_list = pool.map(self.kappa, sample)
+                    features = np.array(features_list)
+            P_values = np.abs(features @ rho)
+            ind = np.argmax(P_values)
+            if P_values[ind] > incumbent_value:
+                if sample_region == "Y":
+                    incumbent_x = self.inverse_kappa(features[ind].copy())
+                else:
+                    incumbent_x = sample[ind].copy()
+                incumbent_value = P_values[ind]
+                phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
+                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, {N_u} points, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
         return incumbent_x, False, phi_ux
@@ -185,9 +204,9 @@ class SPDAP_Omega:
         new_coefficients = []
         nu = 0
         for pos, coef in zip(u.support, u.coefficients):
-            if np.linalg.norm(pos[0] - x_k[0]) > 2 * self.R and np.sign(
-                coef
-            ) == np.sign(p_u(pos)):
+            if np.linalg.norm(pos - x_k) > 2 * self.R and np.sign(coef) == np.sign(
+                p_u(pos)
+            ):
                 new_support.append(pos)
                 new_coefficients.append(coef)
             else:
@@ -197,23 +216,39 @@ class SPDAP_Omega:
         return Measure(new_support, new_coefficients)
 
     def solve(
-        self, tol: float, confidence: float, exact: bool, stochastic: bool
+        self,
+        tol: float,
+        confidence: float,
+        exact: bool = False,
+        stochastic: bool = True,
+        sample_region: str = "Omega",
     ) -> dict:
         u = self.u_0
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         rho = self.rho(u)
-        lipschitz = self.p_lipschitz * np.linalg.norm(rho)  # Lipschitz constant of P_k
+        lipschitz = (
+            np.linalg.norm(rho)
+            if sample_region == "Y"
+            else self.p_lipschitz * np.linalg.norm(rho)
+        )  # Lipschitz constant of P_k
         if exact:
             Psi = self.machine_precision
         else:
             Psi = self.gamma * self.sigma**2 / (16 * self.norm_K_star**2 * self.L**2)
         k = 0
         s = 0
+        phi_bounds = []
+        initial_time = time.time()
+        times = [0]
+        supports = [len(u.coefficients)]
+        objective_values = [self.j(u)]
         while True:
             if k > 0:
                 # Low-dimensional optimization
-                K_support = np.transpose(np.array([self.k(x) for x in u_plus.support]))
+                K_support = np.transpose(
+                    np.array([self.kappa(x) for x in u_plus.support])
+                )
                 ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
                 u_raw = ssn.solve(tol=Psi, u_0=u_plus.coefficients)
                 u_raw[np.abs(u_raw) < self.machine_precision] = 0
@@ -224,17 +259,29 @@ class SPDAP_Omega:
                 p_u = self.p(u)
                 q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
                 rho = self.rho(u)
-                lipschitz = self.p_lipschitz * np.linalg.norm(rho)
-                logging.info(f"{k}: Phi_bound {phi_bound:.3E}, support {u.support}")
+                lipschitz = lipschitz = (
+                    np.linalg.norm(rho)
+                    if sample_region == "Y"
+                    else self.p_lipschitz * np.linalg.norm(rho)
+                )
+                logging.info(
+                    f"{k}: Phi_bound {phi_bound:.3E}, support {u.support}, lipschitz: {lipschitz:.3E}"
+                )
                 logging.info("==============================================")
+                times.append(time.time() - initial_time)
+                supports.append(len(u.coefficients))
+                objective_values.append(self.j(u))
 
             # Non-convex problem
             if stochastic:
                 x_k, stop, phi_bound = self.sample_x_k(
-                    u, p_u, q_u, tol, lipschitz, confidence
+                    u, p_u, rho, q_u, tol, lipschitz, confidence, sample_region
                 )
             else:
-                x_k, stop, phi_bound = self.construct_x_k(u, p_u, q_u, tol, lipschitz)
+                x_k, stop, phi_bound = self.construct_x_k(
+                    u, p_u, rho, q_u, tol, lipschitz, sample_region
+                )
+            phi_bounds.append(phi_bound)
             if stop:
                 break  # Stopping criterion reached
 
@@ -281,4 +328,4 @@ class SPDAP_Omega:
         logging.info(
             f"SGCG converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
         )
-        return u
+        return u, phi_bounds, times, supports, objective_values
