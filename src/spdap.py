@@ -32,6 +32,7 @@ class SPDAP:
         gamma: float,
         theta: float,
         sigma: float,
+        mesh_resolution: int = 100,
     ) -> None:
         self.target = target
         self.kappa = kappa
@@ -55,6 +56,7 @@ class SPDAP:
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
         self.c = self.norm_K_star * self.L / np.sqrt(self.gamma)
         self.machine_precision = 1e-12
+        self.mesh_resolution = mesh_resolution
 
     def get_sample_size(
         self, confidence: float, mesh: float, sample_region: str
@@ -125,7 +127,7 @@ class SPDAP:
     ) -> tuple:
         # 1D adaptive grid optimization
         domain = self.Y if sample_region == "Y" else self.Omega
-        mesh = (domain[0][1] - domain[0][0]) / 100
+        mesh = (domain[0][1] - domain[0][0]) / self.mesh_resolution
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         point_counter = 0
@@ -166,7 +168,7 @@ class SPDAP:
     ) -> tuple:
         # evaluate_p = lambda x: self.kappa(x)
         domain = self.Y if sample_region == "Y" else self.Omega
-        mesh = (domain[0][1] - domain[0][0]) / 10
+        mesh = (domain[0][1] - domain[0][0]) / 100
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
         phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         while phi_ux < 3 * self.M * lipschitz * mesh:
@@ -240,9 +242,9 @@ class SPDAP:
         s = 0
         phi_bounds = []
         initial_time = time.time()
-        times = [0]
-        supports = [len(u.coefficients)]
-        objective_values = [self.j(u)]
+        times = []
+        supports = []
+        objective_values = []
         while True:
             if k > 0:
                 # Low-dimensional optimization
@@ -268,9 +270,6 @@ class SPDAP:
                     f"{k}: Phi_bound {phi_bound:.3E}, support {u.support}, lipschitz: {lipschitz:.3E}"
                 )
                 logging.info("==============================================")
-                times.append(time.time() - initial_time)
-                supports.append(len(u.coefficients))
-                objective_values.append(self.j(u))
 
             # Non-convex problem
             if stochastic:
@@ -281,7 +280,11 @@ class SPDAP:
                 x_k, stop, phi_bound = self.construct_x_k(
                     u, p_u, rho, q_u, tol, lipschitz, sample_region
                 )
+            # Update metrics
             phi_bounds.append(phi_bound)
+            times.append(time.time() - initial_time)
+            supports.append(len(u.coefficients))
+            objective_values.append(self.j(u))
             if stop:
                 break  # Stopping criterion reached
 
@@ -328,4 +331,4 @@ class SPDAP:
         logging.info(
             f"SGCG converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
         )
-        return u, phi_bounds, times, supports, objective_values
+        return u, Psi, phi_bounds, times, supports, objective_values

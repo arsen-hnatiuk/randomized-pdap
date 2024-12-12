@@ -325,7 +325,7 @@ class LGCG:
                 new_coefficients.append(c)
         return Measure(new_support, new_coefficients)
 
-    def solve(self, tol: float, u_0: Measure = Measure()) -> tuple:
+    def solve(self, tol: float, u_0: Measure = Measure(), Psi_0: float = 1) -> tuple:
         u = u_0 * 1
         u_plus_tilde = u_0 * 1
         u_plus_hat = u_0 * 1
@@ -336,17 +336,19 @@ class LGCG:
             max_P_A = 0
         true_Psi = self.Psi(u, p_u)
         epsilon = 0.5 * self.j(u) / self.M
-        Psi_k = self.gamma * self.sigma / (5 * self.norm_K_star**2 * self.L**2)
+        Psi_k = min(
+            self.gamma * self.sigma / (5 * self.norm_K_star**2 * self.L**2), Psi_0
+        )
         Phi_k = 1
         choice = "N/A"
         global_valid = False
         k = 1
         s = 1
-        Phi_ks = [Phi_k]
+        Phi_ks = []
         initial_time = time.time()
-        times = [time.time() - initial_time]
-        supports = [0]
-        objective_values = [self.j(u)]
+        times = []
+        supports = []
+        objective_values = []
         steps = []
         while Phi_k > tol:
             if k > 1:
@@ -437,6 +439,12 @@ class LGCG:
                     + true_Psi
                 )  # Using this form of Phi guarantees that we cover the case v_k=0
 
+            # update metrics
+            times.append(time.time() - initial_time)
+            supports.append(len(u.support))
+            objective_values.append(self.j(u))
+            Phi_ks.append(Phi_k)
+
             # Prepare and check for recompute
             constant = (
                 12
@@ -453,10 +461,6 @@ class LGCG:
                 logging.info(
                     f"Recompute {s}, Psi_k:{Psi_k:.3E}, Phi_k:{Phi_k:.3E}, constant:{constant:.3E}"
                 )
-                Phi_ks.append(Phi_k)
-                times.append(time.time() - initial_time)
-                supports.append(len(u.support))
-                objective_values.append(self.j(u))
                 steps.append("recompute")
                 s += 1
                 continue
@@ -486,10 +490,6 @@ class LGCG:
                 )  # Create a new measure with the same parameters
 
             # Update running metrics
-            Phi_ks.append(Phi_k)
-            times.append(time.time() - initial_time)
-            supports.append(len(u.support))
-            objective_values.append(self.j(u))
             steps.append("normal")
             logging.info(
                 f"{k}: {choice}, Phi_k: {Phi_k}, epsilon: {epsilon}, support: {u.support}, coefs: {u.coefficients}"
