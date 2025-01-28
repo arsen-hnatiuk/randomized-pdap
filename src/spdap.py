@@ -201,6 +201,84 @@ class SPDAP:
         logging.info("Sampling comlete.")
         return incumbent_x, False, phi_ux
 
+    def project_into_domain(self, x: np.ndarray, domain: np.ndarray) -> np.ndarray:
+        # Project a point into domain
+        for dimension, bounds in enumerate(domain):
+            x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
+        return x
+
+    def metropolis_hastings(
+        self,
+        x: np.ndarray,
+        x_val: float,
+        p_u: Callable,
+        sample_region: str,
+        mesh: float,
+        step_reduction: float = 2,
+    ) -> tuple:
+        # One step of the Metropolis-Hastings algorithm
+        domain = self.Y if sample_region == "Y" else self.Omega
+        step_size = mesh / (step_reduction ** (1 / domain.shape[0]))
+        x_new_raw = np.random.multivariate_normal(x, step_size**2 * np.eye(x.shape[0]))
+        x_new = self.project_into_domain(x_new_raw, domain)
+        x_new_val = np.abs(p_u(x_new))
+        acceptance = x_new_val / x_val
+        if acceptance < 1:
+            threshold = np.random.uniform()
+            if threshold > acceptance:
+                return x_new, x_new_val
+        return x, x_val
+
+    def update_active_tuples(
+        self,
+        active_tuples: list,
+        active_dependencies: list,
+        x_new: np.ndarray,
+        x_new_val: float,
+        overlap_threshold: float,
+    ) -> tuple:
+        pass
+
+    def sample_x_k_mcmc(
+        self,
+        lipschitz: float,
+        p_u: Callable,
+        sample_region: str,
+        tol: float,
+        q_u: float,
+        mesh_reduction_factor: float = 40,
+    ) -> tuple:
+        N = 1000  # sample size
+        domain = self.Y if sample_region == "Y" else self.Omega
+        mesh_reduction = 1 / (mesh_reduction_factor ** (1 / domain.shape[0]))
+        mesh = max([bound[1] - bound[0] for bound in domain])
+        initial_x = self.sample_domain(1, sample_region)
+        best_x = initial_x[0]
+        best_val = np.abs(p_u(best_x))
+        chains_tuples = [(best_x, best_val)]
+        active_tuples = [(best_x, best_val)]  # sorted in descending order by val
+        active_dependencies = [[]]  # sorted in accordance with active_tuples
+        phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
+        while phi_ux < 3 * self.M * lipschitz * mesh:
+            if self.M * lipschitz * mesh < 0.25 * tol:
+                logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
+                return best_x, True, phi_ux
+            for _ in range(N):
+                for i, (x, x_val) in enumerate(chains_tuples):
+                    x_new, x_new_val = self.metropolis_hastings(
+                        x, x_val, p_u, sample_region, mesh
+                    )
+                    chains_tuples[i] = (x_new, x_new_val)
+                    if x_new_val > best_val:
+                        best_x = x_new
+                        best_val = x_new_val
+                active_tuples, active_dependencies = self.update_active_tuples(
+                    active_tuples, active_dependencies, x_new, x_new_val, 0.1 * mesh
+                )
+            phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
+            mesh = mesh_reduction * mesh
+            chains_tuples = active_tuples
+
     def construct_v_check(self, u: Measure, p_u: Callable, x_k: np.ndarray) -> Measure:
         new_support = []
         new_coefficients = []
