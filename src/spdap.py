@@ -170,7 +170,7 @@ class SPDAP:
         sample_region: str,
     ) -> tuple:
         domain = self.Y if sample_region == "Y" else self.Omega
-        mesh = domain[0][1] - domain[0][0]
+        mesh = 1  # domain[0][1] - domain[0][0]
         incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
         # phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
         phi_ux = 0  # we want to sample at least once
@@ -188,9 +188,12 @@ class SPDAP:
                 features = sample
                 P_values = np.abs(np.array(features) @ residuum_u)
             else:  # Sampling over Omega
-                with multiprocess.Pool() as pool:
-                    features_list = pool.map(self.kappa, sample)
-                    features = np.array(features_list)
+                if len(sample) > 20000:
+                    with multiprocess.Pool() as pool:
+                        features_list = pool.map(self.kappa, sample)
+                        features = np.array(features_list)
+                else:
+                    features = np.array([self.kappa(x) for x in sample])
             P_values = np.abs(features @ residuum_u)
             ind = np.argmax(P_values)
             if P_values[ind] > incumbent_value:
@@ -207,19 +210,22 @@ class SPDAP:
         return incumbent_x, False, phi_ux
 
     def project_into_domain(self, x: np.ndarray, domain: np.ndarray) -> np.ndarray:
-        # Project a point into domain
-        for dimension, bounds in enumerate(domain):
-            x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
+        # Project an array into domain
+        for i, bouds in zip(range(x.shape[1]), domain):
+            column = x[:, i].copy()
+            x[:, i] = np.clip(column, bouds[0], bouds[1])
+        # for dimension, bounds in enumerate(domain):
+        #     x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
         return x
 
     def determine_step_size_metropolis(
         self, domain_dimension: int, mesh: float
     ) -> float:
         # Determine variance needed for sampled points to be within the mesh at given probability
-        probability_interval = [0.94, 0.96]
-        incumbent_variance = 1
-        variance_lower = incumbent_variance
-        variance_upper = -1
+        probability_interval = [0.99, 0.999]
+        incumbent_variance = (mesh**2) / domain_dimension  # initial value
+        variance_upper = incumbent_variance
+        variance_lower = 2 * incumbent_variance
         incumbent_probability = sp.special.gammainc(
             domain_dimension / 2, 0.5 * mesh**2 / incumbent_variance
         )
@@ -227,12 +233,12 @@ class SPDAP:
             incumbent_probability > probability_interval[1]
         ):
             if incumbent_probability < probability_interval[0]:
-                variance_lower = incumbent_variance
-            elif incumbent_probability > probability_interval[1]:
                 variance_upper = incumbent_variance
+            elif incumbent_probability > probability_interval[1]:
+                variance_lower = incumbent_variance
             if variance_upper <= variance_lower:
                 # Upper bound not yet found
-                incumbent_variance *= 2
+                incumbent_variance /= 2
             else:
                 # Binary search
                 incumbent_variance = (variance_lower + variance_upper) / 2
@@ -241,109 +247,126 @@ class SPDAP:
             )
         return incumbent_variance
 
-    def metropolis_hastings(
-        self,
-        x: np.ndarray,
-        x_val: float,
-        p_u: Callable,
-        domain: np.ndarray,
-        mesh: float,
-    ) -> tuple:
-        # One step of the Metropolis-Hastings algorithm
-        step_size = self.determine_step_size_metropolis(domain.shape[0], mesh)
-        x_new_raw = np.random.multivariate_normal(x, step_size * np.eye(x.shape[0]))
-        x_new = self.project_into_domain(x_new_raw, domain)
-        x_new_val = np.abs(p_u(x_new))
-        acceptance = x_new_val / x_val
-        if acceptance < 1:
-            # Check probabilistically if to accept the new point
-            threshold = np.random.uniform()
-            if acceptance > threshold:
-                return x_new, x_new_val, True  # Accept new point
-            else:
-                return x, x_val, False  # Reject new point
-        else:
-            return x_new, x_new_val, True  # Accept new point
-
     def separate_points(
         self,
-        tuples: list,  # sorted by value in descending order
+        xs: np.ndarray,
+        vals: np.ndarray,
         mesh: float,
-        mesh_reduction: float,
         best_val: float,
         lipschitz: float,
     ) -> list:
         # Remove points based on overlap and current best value, for MCMC
-        overlap_threhsold = mesh_reduction * mesh
-        chains = []
-        for x, val in tuples:
-            if val + lipschitz * mesh > best_val:
-                redundant = False
-                for chain_x, chain_val in chains:
-                    if np.linalg.norm(x - chain_x) < overlap_threhsold:
-                        redundant = True
-                        break
-                if not redundant:
-                    chains.append((x, val))
-        return chains
+        relevant_indices = vals > best_val - lipschitz * mesh
+        filtered_xs = xs[relevant_indices]
+        filtered_vals = vals[relevant_indices]
+
+        sorted_indices = np.argsort(filtered_vals)[::-1]
+        sorted_xs = filtered_xs[sorted_indices]
+        sorted_vals = filtered_vals[sorted_indices]
+
+        min_distance = max(self.R, mesh)
+        chains_xs = np.array([sorted_xs[0]])
+        chains_vals = np.array([sorted_vals[0]])
+        for x, val in zip(sorted_xs[1:], sorted_vals[1:]):
+            distances = np.linalg.norm(chains_xs - x, axis=1)
+            if all(distances > min_distance):
+                chains_xs = np.append(chains_xs, [x], axis=0)
+                chains_vals = np.append(chains_vals, val)
+        return chains_xs, chains_vals, sorted_xs, sorted_vals
 
     def sample_x_k_mcmc(
         self,
         u: Measure,
-        lipschitz: float,
-        p_u: Callable,
-        sample_region: str,
-        tol: float,
+        residuum_u: np.ndarray,
         q_u: float,
-        mesh_reduction_factor: float = 40,
+        tol: float,
+        lipschitz: float,
+        sample_region: str,
+        mesh_reduction_factor: float = 20,
     ) -> tuple:
-        N = 1000  # sample size
+        N = 90  # sample size 99% confidence
         domain = self.Y if sample_region == "Y" else self.Omega
         mesh_reduction = 1 / (mesh_reduction_factor ** (1 / domain.shape[0]))
-        mesh = 1  # max([bound[1] - bound[0] for bound in domain])
+        mesh = max([bound[1] - bound[0] for bound in domain])
 
         if len(u.support):
-            initial_x = u.support
+            active_xs = u.support
         else:
-            initial_x = self.sample_domain(1, domain)
-        initial_tuples = [(x, np.abs(p_u(x))) for x in initial_x]
-        initial_tuples_sorted = sorted(initial_tuples, key=lambda _: _[1], reverse=True)
-        best_x = initial_tuples_sorted[0][0]
-        best_val = initial_tuples_sorted[0][1]
-        active_tuples = initial_tuples_sorted
+            active_xs = self.sample_domain(1, domain)
+        active_features = np.array([self.kappa(x) for x in active_xs])
+        active_vals = np.abs(active_features @ residuum_u)
+        best_index = np.argmax(active_vals)
+        best_val = active_vals[best_index]
+        best_x = active_xs[best_index]
 
         phi_ux = 0  # we want to sample at least once
         sampled = False
         while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
+            featurization_time = 0
             if self.M * lipschitz * mesh < 0.25 * tol and sampled:
                 logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
                 return best_x, True, phi_ux
-            active_tuples_sorted = sorted(
-                active_tuples, key=lambda _: _[1], reverse=True
+            chains_xs, chains_vals, active_xs, active_vals = self.separate_points(
+                active_xs, active_vals, mesh, best_val, lipschitz
             )
-            chains_tuples = self.separate_points(
-                active_tuples_sorted, mesh, mesh_reduction, best_val, lipschitz
-            )
+            step_size = self.determine_step_size_metropolis(domain.shape[0], mesh)
             mesh = mesh_reduction * mesh
-            for _ in range(N):
-                for i, (x, x_val) in enumerate(chains_tuples):
-                    x_new, x_new_val, accepted = self.metropolis_hastings(
-                        x, x_val, p_u, domain, mesh
-                    )
-                    if accepted:
-                        chains_tuples[i] = (x_new, x_new_val)
-                        if x_new_val + lipschitz * mesh > best_val:
-                            active_tuples.append((x_new, x_new_val))
-                            if x_new_val > best_val:
-                                best_x = x_new
-                                best_val = x_new_val
+            sample_updates = np.random.multivariate_normal(
+                mean=np.zeros(domain.shape[0]),
+                cov=step_size * np.eye(domain.shape[0]),
+                size=N * len(chains_vals),
+            )
+            uniform_tests = np.random.uniform(size=N * len(chains_vals))
+            for n in range(N):
+                # Metropolis-Hastings update
+                local_sample_updates = sample_updates[
+                    n * len(chains_vals) : (n + 1) * len(chains_vals)
+                ]
+                local_uniform_tests = uniform_tests[
+                    n * len(chains_vals) : (n + 1) * len(chains_vals)
+                ]
+                x_news_raw = chains_xs + local_sample_updates  # new trial points
+                x_news = self.project_into_domain(x_news_raw, domain)
+
+                # Compute the P values of trial points
+                features_now = time.time()
+                features = np.array([self.kappa(x) for x in x_news])
+                featurization_time += time.time() - features_now
+                x_new_vals = np.abs(features @ residuum_u)
+
+                # Update the best value
+                best_index = np.argmax(x_new_vals)
+                tentative_best_val = x_new_vals[best_index]
+                if tentative_best_val > best_val:
+                    best_val = tentative_best_val
+                    best_x = chains_xs[best_index]
+
+                # Decide if new points are to be accepted
+                ratios = np.divide(x_new_vals, chains_vals)
+                accepted_indices = ratios > local_uniform_tests
+
+                # Update the chains
+                chains_xs[accepted_indices] = x_news[accepted_indices]
+                chains_vals[accepted_indices] = x_new_vals[accepted_indices]
+
+                # Add accepted new points to active tuples
+                active_xs = np.append(active_xs, chains_xs[accepted_indices], axis=0)
+                active_vals = np.append(active_vals, chains_vals[accepted_indices])
+                # promising_indices = (
+                #     x_new_vals[accepted_indices] > best_val - lipschitz * mesh
+                # )
+                # for x_new, x_new_val in zip(
+                #     x_news[accepted_indices][promising_indices],
+                #     x_new_vals[accepted_indices][promising_indices],
+                # ):
+                #     active_tuples.append((x_new, x_new_val))
             sampled = True
             phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. {len(chains_tuples)} chains, mesh: {mesh:.3E}, best: {best_val:.3E}, time: {time.time() - now:.3E}"
+                f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, best: {best_val:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}"
             )
-        logging.info("Sampling comlete.")
+        logging.info(f"Sampling comlete.")
         return best_x, False, phi_ux
 
     def construct_v_check(self, u: Measure, p_u: Callable, x_k: np.ndarray) -> Measure:
@@ -458,7 +481,7 @@ class SPDAP:
                 )
             elif sampling == "mcmc":
                 x_k, stop, phi_bound = self.sample_x_k_mcmc(
-                    u, lipschitz, p_u, sample_region, tol, q_u
+                    u, residuum_u, q_u, tol, lipschitz, sample_region
                 )
 
             # Update metrics
