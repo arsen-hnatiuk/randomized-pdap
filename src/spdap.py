@@ -1,7 +1,6 @@
 import numpy as np
 import scipy as sp
 import logging
-import multiprocess
 import time
 from typing import Callable
 from lib.ssn import SSN
@@ -67,12 +66,9 @@ class SPDAP:
         for bounds in domain:
             total_vol *= bounds[1] - bounds[0]
         area_vol = np.pi ** (dims / 2) * mesh**dims / sp.special.gamma(dims / 2 + 1)
-        inner_part_original = 1 - area_vol / total_vol
-        inner_part = inner_part_original
-        size = 1
-        while inner_part > 1 - confidence:
-            size += 1
-            inner_part *= inner_part_original
+        base = 1 - area_vol / total_vol
+        target_val = 1 - confidence
+        size = int(np.emath.logn(base, target_val)) + 1
         return size
 
     def sample_domain(self, size: int, domain: np.ndarray) -> np.ndarray:
@@ -93,7 +89,7 @@ class SPDAP:
             for pos, coef in zip(u.support, u.coefficients):
                 if np.linalg.norm(x[0] - pos[0]) < 2 * self.R and np.sign(
                     coef
-                ) == np.sign(p_u(pos)):
+                ) == np.sign(p_u(pos)[0]):
                     current_nu += np.abs(coef)
             if current_nu > nu_bar:
                 nu_bar = current_nu
@@ -103,16 +99,18 @@ class SPDAP:
 
     def get_incumbent(self, u: Measure, p_u: Callable, sample_region: str) -> tuple:
         domain = self.Y if sample_region == "Y" else self.Omega
-        incumbent_x = self.sample_domain(1, domain)[0]
+        best_x = self.sample_domain(1, domain)[0]
         if sample_region == "Y":
-            incumbent_x = self.inverse_kappa(incumbent_x)
-        incumbent_value = np.abs(p_u(incumbent_x))
-        for pos in u.support:
-            P_value = np.abs(p_u(pos))
-            if P_value > incumbent_value:
-                incumbent_x = pos.copy()
-                incumbent_value = P_value
-        return incumbent_x, incumbent_value
+            best_x = self.inverse_kappa(best_x)[0]
+        best_val = np.abs(p_u(best_x)[0])
+        if len(u.support):
+            P_vals = np.abs(p_u(u.support))
+            max_ind = np.argmax(P_vals)
+            max_val = P_vals[max_ind]
+            if max_val > best_val:
+                best_x = u.support[max_ind].copy()
+                best_val = max_val
+        return best_x, best_val
 
     def construct_x_k(
         self,
@@ -127,36 +125,34 @@ class SPDAP:
         # 1D adaptive grid optimization
         domain = self.Y if sample_region == "Y" else self.Omega
         mesh = (domain[0][1] - domain[0][0]) / self.mesh_resolution
-        incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
+        best_x, best_val = self.get_incumbent(u, p_u, sample_region)
         phi_ux = 0  # we want to grid at least once
         point_counter = 0
         built_grid = False
         while phi_ux < 3 * self.M * lipschitz * mesh:
             if self.M * lipschitz * mesh < 0.25 * tol and built_grid:
                 logging.info("Optimality reached.")
-                return incumbent_x, True, phi_ux
+                return best_x, True, phi_ux
             mesh /= 2
             x = np.array([domain[0][0]])
             while x[0] < domain[0][1]:
                 point_counter += 1
-                P_value = (
-                    np.abs(p_u(x))
+                P_val = (
+                    np.abs(p_u(x)[0])
                     if sample_region == "Omega"
                     else np.abs(x @ residuum_u)
                 )
-                if P_value > incumbent_value:
-                    incumbent_x = x.copy()
-                    incumbent_value = P_value
-                jump_size = np.array(
-                    [max(mesh, (incumbent_value - P_value) / lipschitz)]
-                )
+                if P_val > best_val:
+                    best_x = x.copy()
+                    best_val = P_val
+                jump_size = np.array([max(mesh, (best_val - P_val) / lipschitz)])
                 x += jump_size
             built_grid = True
-            phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+            phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
         logging.info(
-            f"Construction step complete. Optimal value: {incumbent_value:.3E}, mesh size: {mesh:.3E}, evaluated points: {point_counter}"
+            f"Construction step complete. Optimal value: {best_val:.3E}, mesh size: {mesh:.3E}, evaluated points: {point_counter}"
         )
-        return incumbent_x, False, phi_ux
+        return best_x, False, phi_ux
 
     def sample_x_k(
         self,
@@ -171,51 +167,43 @@ class SPDAP:
     ) -> tuple:
         domain = self.Y if sample_region == "Y" else self.Omega
         mesh = 1  # domain[0][1] - domain[0][0]
-        incumbent_x, incumbent_value = self.get_incumbent(u, p_u, sample_region)
-        # phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+        best_x, best_val = self.get_incumbent(u, p_u, sample_region)
         phi_ux = 0  # we want to sample at least once
         sampled = False
         while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
             if self.M * lipschitz * mesh < 0.25 * tol and sampled:
                 logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
-                return incumbent_x, True, phi_ux
+                return best_x, True, phi_ux
             mesh /= 2
             N_u = self.get_sample_size(confidence, mesh, domain)
             sample = self.sample_domain(N_u, domain)
             sampled = True
             if sample_region == "Y":
                 features = sample
-                P_values = np.abs(np.array(features) @ residuum_u)
-            else:  # Sampling over Omega
-                if len(sample) > 20000:
-                    with multiprocess.Pool() as pool:
-                        features_list = pool.map(self.kappa, sample)
-                        features = np.array(features_list)
-                else:
-                    features = np.array([self.kappa(x) for x in sample])
-            P_values = np.abs(features @ residuum_u)
-            ind = np.argmax(P_values)
-            if P_values[ind] > incumbent_value:
+            else:
+                features = self.kappa(sample)
+            P_vals = np.abs(features @ residuum_u)
+            max_ind = np.argmax(P_vals)
+            max_val = P_vals[max_ind]
+            if max_val > best_val:
                 if sample_region == "Y":
-                    incumbent_x = self.inverse_kappa(features[ind].copy())
+                    best_x = self.inverse_kappa(features[max_ind].copy())[0]
                 else:
-                    incumbent_x = sample[ind].copy()
-                incumbent_value = P_values[ind]
-                phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+                    best_x = sample[max_ind].copy()
+                best_val = max_val
+                phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, {N_u} points, time: {time.time() - now:.3E}"
+                f"Sample step complete. Incumbent: {best_val:.3E}, mesh: {mesh:.3E}, {N_u} points, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
-        return incumbent_x, False, phi_ux
+        return best_x, False, phi_ux
 
     def project_into_domain(self, x: np.ndarray, domain: np.ndarray) -> np.ndarray:
         # Project an array into domain
         for i, bouds in zip(range(x.shape[1]), domain):
             column = x[:, i].copy()
             x[:, i] = np.clip(column, bouds[0], bouds[1])
-        # for dimension, bounds in enumerate(domain):
-        #     x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
         return x
 
     def determine_step_size_metropolis(
@@ -293,7 +281,7 @@ class SPDAP:
             active_xs = u.support
         else:
             active_xs = self.sample_domain(1, domain)
-        active_features = np.array([self.kappa(x) for x in active_xs])
+        active_features = self.kappa(active_xs)
         active_vals = np.abs(active_features @ residuum_u)
         best_index = np.argmax(active_vals)
         best_val = active_vals[best_index]
@@ -331,7 +319,7 @@ class SPDAP:
 
                 # Compute the P values of trial points
                 features_now = time.time()
-                features = np.array([self.kappa(x) for x in x_news])
+                features = self.kappa(x_news)
                 featurization_time += time.time() - features_now
                 x_new_vals = np.abs(features @ residuum_u)
 
@@ -353,14 +341,6 @@ class SPDAP:
                 # Add accepted new points to active tuples
                 active_xs = np.append(active_xs, chains_xs[accepted_indices], axis=0)
                 active_vals = np.append(active_vals, chains_vals[accepted_indices])
-                # promising_indices = (
-                #     x_new_vals[accepted_indices] > best_val - lipschitz * mesh
-                # )
-                # for x_new, x_new_val in zip(
-                #     x_news[accepted_indices][promising_indices],
-                #     x_new_vals[accepted_indices][promising_indices],
-                # ):
-                #     active_tuples.append((x_new, x_new_val))
             sampled = True
             phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
@@ -375,18 +355,18 @@ class SPDAP:
         nu = 0
         for pos, coef in zip(u.support, u.coefficients):
             if np.linalg.norm(pos - x_k) > 2 * self.R and np.sign(coef) == np.sign(
-                p_u(pos)
+                p_u(pos)[0]
             ):
                 new_support.append(pos)
                 new_coefficients.append(coef)
             else:
                 nu += np.abs(coef)
         new_support.append(x_k)
-        new_coefficients.append(nu * np.sign(p_u(x_k)))
+        new_coefficients.append(nu * np.sign(p_u(x_k)[0]))
         return Measure(new_support, new_coefficients)
 
     def low_dimensional_step(self, u_plus: Measure, Psi: float) -> Measure:
-        K_support = np.transpose(np.array([self.kappa(x) for x in u_plus.support]))
+        K_support = self.kappa(u_plus.support).T
         ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
         u_raw = ssn.solve(tol=Psi, u_0=u_plus.coefficients)
         u_raw[np.abs(u_raw) < self.machine_precision] = 0
@@ -409,7 +389,9 @@ class SPDAP:
         if phi_bound == q:
             v = Measure()
         else:
-            v = Measure(support=np.array([x]), coefficients=[self.M * np.sign(p_u(x))])
+            v = Measure(
+                support=np.array([x]), coefficients=[self.M * np.sign(p_u(x)[0])]
+            )
         eta = 4 / (k + 5)
         u_hat = u * (1 - eta) + v * eta
         return u_hat
