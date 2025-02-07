@@ -15,7 +15,7 @@ class LGCG:
     def __init__(
         self,
         target: np.ndarray,
-        k: Callable,
+        kappa: Callable,
         g: Callable,
         f: Callable,
         p: Callable,
@@ -34,15 +34,13 @@ class LGCG:
         bar_m: float,
         L: float,
         R: float,
-        global_search_resolution: float = 10,
     ) -> None:
         self.target = target
-        self.k = k
+        self.kappa = kappa
         self.f = f
         self.p = p
         self.grad_P = grad_P
         self.hess_P = hess_P
-        self.global_search_resolution = global_search_resolution
         self.alpha = alpha
         self.g = g
         self.gamma = gamma
@@ -59,6 +57,9 @@ class LGCG:
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.R = R
+        self.global_search_resolution = int(
+            max([bound[1] - bound[0] for bound in self.Omega]) / (10 * self.R)
+        )
         self.grad_j = grad_j
         self.hess_j = hess_j
         self.machine_precision = 1e-12
@@ -76,7 +77,7 @@ class LGCG:
         # sup_v <p(u),v-u>+g(u)-g(v) over the support of u
         constant_part = -u.duality_pairing(p_u) + self.g(u.coefficients)
         if len(u.support):
-            max_P_A = max([abs(p_u(x)) for x in u.support])
+            max_P_A = np.max(np.abs(p_u(u.support)))
         else:
             max_P_A = 0
         variable_part = max(0, self.M * (max_P_A - self.alpha))
@@ -88,7 +89,6 @@ class LGCG:
         u: Measure,
         epsilon: float,
         Psi: float,
-        step_reductions: float = 5,
     ) -> tuple:
         # Implementation of the local support improver
         if not len(u.support):
@@ -99,109 +99,62 @@ class LGCG:
                 np.array([]),
                 False,
             )  # No points to improve around
-        p_norm = lambda x: abs(p_u(x))
+        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+        p_norm = lambda x: np.abs(p_u(x))
         grad_P = self.grad_P(u)
         hess_P = self.hess_P(u)
         lsi_set = u.support.copy()
-        P_on_A = [p_norm(x) for x in u.support]
-        max_P_A = max(P_on_A)
-        x_hat = np.array([])
-        x_hat_value = 0  # Value to maximize by x_hat
-        x_tilde = np.array([])
-        x_check = np.array([])
-        x_check_value = 0  # Value to maximize by x_check
-        for ind, point in enumerate(u.support):
-            original_point = point
-            P_x = p_norm(original_point)
-            P_point = P_x
-            gradient = grad_P(point)
-            hessian = hess_P(point)
-            condition = (max(0, P_point - max(self.alpha, max_P_A)) + Psi / self.M) / (
-                4 * self.R
+
+        max_P_A = np.max(p_norm(lsi_set))
+        original_P_vals = p_norm(lsi_set)
+        processing_array = np.array([True for _ in range(len(lsi_set))])
+        P_vals = original_P_vals
+        gradients = grad_P(lsi_set)
+        gradients_norms = np.linalg.norm(gradients, axis=1)
+
+        point_steps = 0
+        while point_steps < self.stop_search:
+            condition_2_rhs = np.maximum(
+                (np.maximum(P_vals - max(self.alpha, max_P_A), 0) + Psi / self.M)
+                / (4 * self.R),
+                self.machine_precision,
             )
-            point_steps = 0
-            while (
-                P_point - P_x < 2 * self.R * np.linalg.norm(gradient)
-                or np.linalg.norm(gradient) > condition
-            ) and point_steps < self.stop_search:
+            condition_1 = P_vals - original_P_vals < 2 * self.R * gradients_norms
+            condition_2 = gradients_norms > condition_2_rhs
+            processing_array = condition_1 | condition_2  # element-wise or
+
+            active_indices = np.where(processing_array)[0]
+            active_points = lsi_set[active_indices]
+            new_points = np.zeros(active_points.shape)
+            active_gradients = gradients[active_indices]
+            hessians = hess_P(active_points)
+
+            for i, (point, gradient, hessian) in enumerate(
+                zip(active_points, active_gradients, hessians)
+            ):
                 d = np.linalg.solve(hessian, -gradient)  # Newton step
-                reduce_step_counter = 0
-                step = 1
-                while (
-                    p_norm(point + step * d) < p_norm(point)
-                    and reduce_step_counter < step_reductions
-                ):
-                    step *= 0.25
-                    reduce_step_counter += 1
-                point = point + step * d
-                if np.linalg.norm(
-                    point - original_point
-                ) >= 2 * self.R or not np.array_equal(
-                    self.project_into_omega(point), point
-                ):
-                    return (
-                        x_hat,
-                        x_tilde,
-                        x_check,
-                        lsi_set,
-                        False,
-                    )  # No maximizer in the given radius
-                lsi_set[ind] = point
-                P_point = p_norm(point)
-                gradient = grad_P(point)
-                hessian = hess_P(point)
-                condition = (
-                    max(0, P_point - max(self.alpha, max_P_A)) + Psi / self.M
-                ) / (4 * self.R)
-                point_steps += 1
-            if not len(x_tilde):  # Look for point satisfying Phi >= M*epsilon
-                point_steps = 0
-                while (
-                    self.M
-                    * (
-                        P_point
-                        + 2 * self.R * np.linalg.norm(gradient)
-                        - max(max_P_A, self.alpha)
-                    )
-                    + Psi
-                    > self.M * epsilon
-                ) and point_steps < self.stop_search:
-                    if (
-                        self.M * (P_point - max(max_P_A, self.alpha)) + Psi
-                        >= self.M * epsilon
-                    ):
-                        x_tilde = point
-                        break
-                    d = np.linalg.solve(hessian, -gradient)  # Newton step
-                    point = point + d
-                    if np.linalg.norm(
-                        point - original_point
-                    ) >= 2 * self.R or not np.array_equal(
-                        self.project_into_omega(point), point
-                    ):
-                        return (
-                            x_hat,
-                            x_tilde,
-                            x_check,
-                            lsi_set,
-                            False,
-                        )  # No maximizer in the given radius
-                    lsi_set[ind] = point
-                    P_point = p_norm(point)
-                    gradient = grad_P(point)
-                    hessian = hess_P(point)
-                    point_steps += 1
-            if P_point - P_x > x_hat_value:
-                x_hat = point
-                x_hat_value = P_point - P_x
-            if P_point + 2 * self.R * np.linalg.norm(gradient) > x_check_value:
-                x_check = point
-                x_check_value = P_point + 2 * self.R * np.linalg.norm(gradient)
-        if (
-            self.M * (p_norm(x_hat) - max(max_P_A, self.alpha)) + Psi
-            >= self.M * epsilon
-        ):
-            x_tilde = x_hat
+                new_points[i] = point + d
+            projected_new_points = self.project_into_domain(new_points).copy()
+            lsi_set[active_indices] = projected_new_points
+
+            P_vals[active_indices] = p_norm(projected_new_points)
+            new_gradients = grad_P(projected_new_points)
+            gradients[active_indices] = new_gradients
+            gradients_norms[active_indices] = np.linalg.norm(new_gradients, axis=1)
+
+            point_steps += 1
+
+        hat_ind = np.argmax(P_vals - original_P_vals)
+        x_hat = lsi_set[hat_ind]
+        check_ind = np.argmax(P_vals + 2 * self.R * gradients_norms)
+        x_check = lsi_set[check_ind]
+        max_ind = np.argmax(P_vals)
+        max_val = P_vals[max_ind]
+        phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
+        if phi_val >= self.M * epsilon:
+            x_tilde = lsi_set[max_ind]
+        else:
+            x_tilde = np.array([])
         return x_hat, x_tilde, x_check, lsi_set, True
 
     def project_into_omega(self, x: np.ndarray) -> np.ndarray:
@@ -210,11 +163,19 @@ class LGCG:
             x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
         return x
 
+    def project_into_domain(self, x: np.ndarray) -> np.ndarray:
+        # Project an array into Omega, parallel
+        for i, bounds in zip(range(x.shape[1]), self.Omega):
+            column = x[:, i].copy()
+            x[:, i] = np.clip(column, bounds[0], bounds[1])
+        return x
+
     def global_search(
         self, u: Measure, epsilon: float, step_reductions: float = 20
     ) -> tuple:
         p_u = self.p(u)
-        p_norm = lambda x: abs(p_u(x))
+        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+        p_norm = lambda x: np.abs(p_u(x))
         grad_P = self.grad_P(u)
         hess_P = self.hess_P(u)
         grid = (
@@ -229,59 +190,58 @@ class LGCG:
             .reshape(len(self.Omega), -1)
             .T
         )
-        for point in grid:
-            # In the future also check for cached points
-            if epsilon and (
-                self.explicit_Phi(
-                    p_u, u, Measure([point], [self.M * np.sign(p_u(point))])
-                )
-                >= self.M * epsilon
-            ):
-                return point, True  # Found a desired point
-        processing_array = [
-            True for point in grid
-        ]  # If the point is still beign optimized
+        grid_vals = p_norm(grid)
+        max_ind = np.argmax(grid_vals)
+        max_val = grid_vals[max_ind]
+        phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
+        if phi_val >= self.M * epsilon:
+            return grid[max_ind], True  # Found a desired point
+        processing_array = np.array(
+            [True for point in grid]
+        )  # If the point is still being optimized
         point_steps = 0
         while any(processing_array) and point_steps < self.stop_search:
-            for ind, (point, processing) in enumerate(zip(grid, processing_array)):
-                if processing:
-                    gradient = grad_P(point)
-                    hessian = hess_P(point)
-                    if np.linalg.norm(gradient) < self.machine_precision:
-                        processing_array[ind] = False
-                        continue
-                    d = np.linalg.solve(hessian, -gradient)  # Newton step
-                    new_point = self.project_into_omega(point + d)
-                    reduce_step_counter = 0
-                    step = 1
-                    while (
-                        p_norm(new_point) <= p_norm(point)
-                        and reduce_step_counter < step_reductions
-                    ):
-                        step *= 0.25
-                        reduce_step_counter += 1
-                        new_point = self.project_into_omega(point + step * d)
-                    if (
-                        p_norm(new_point) <= p_norm(point)
-                        and reduce_step_counter == step_reductions
-                    ):
-                        processing_array[ind] = False
-                    else:
-                        grid[ind] = new_point
-                        if epsilon and (
-                            self.explicit_Phi(
-                                p_u,
-                                u,
-                                Measure(
-                                    [new_point], [self.M * np.sign(p_u(new_point))]
-                                ),
-                            )
-                            >= self.M * epsilon
-                        ):
-                            return new_point, True  # Found a desired point
+            active_points = grid[processing_array]
+            new_points = np.zeros(active_points.shape)
+            active_indices = np.where(processing_array)[0]
+            gradients = grad_P(active_points)
+            gradients_norms = np.linalg.norm(gradients, axis=1)
+            hessians = hess_P(active_points)
+            for i, (ind, point, gradient, grad_norm, hessian) in enumerate(
+                zip(active_indices, active_points, gradients, gradients_norms, hessians)
+            ):
+                if grad_norm < self.machine_precision:
+                    processing_array[ind] = False
+                    continue
+                d = np.linalg.solve(hessian, -gradient)  # Newton step
+                new_points[i] = point + d
+                # reduce_step_counter = 0
+                # step = 1
+                # while (
+                #     p_norm(new_point) <= p_norm(point)
+                #     and reduce_step_counter < step_reductions
+                # ):
+                #     step *= 0.25
+                #     reduce_step_counter += 1
+                #     new_point = self.project_into_omega(point + step * d)
+                # if (
+                #     p_norm(new_point) <= p_norm(point)
+                #     and reduce_step_counter == step_reductions
+                # ):
+                #     processing_array[ind] = False
+                # else:
+            projected_new_points = self.project_into_domain(new_points).copy()
+            p_vals = p_norm(projected_new_points)
+            max_ind = np.argmax(grid_vals)
+            max_val = grid_vals[max_ind]
+            phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
+            if phi_val >= self.M * epsilon:
+                return projected_new_points[max_ind], True  # Found a desired point
+            grid[active_indices] = projected_new_points
+            grid_vals[active_indices] = p_vals
+
             point_steps += 1
-        values = np.array([p_norm(point) for point in grid])
-        ind = np.argmax(values)
+        ind = np.argmax(grid_vals)
         return (
             grid[ind],
             False,
@@ -290,7 +250,7 @@ class LGCG:
     def build_V(self, p_u: Callable, u: Measure, xi: np.ndarray, old_V: list) -> tuple:
         V_local = []
         mu = 0
-        sign = np.sign(p_u(xi))
+        sign = np.sign(p_u(xi)[0])
         for x, c in zip(u.support, u.coefficients):
             if (
                 all([not np.array_equal(x, arr) for arr in old_V])
@@ -306,9 +266,9 @@ class LGCG:
     ) -> Measure:
         new_support = [x_hat]
         all_V, mu = self.build_V(p_u, u, x_hat, [])
-        new_coefficients = [mu * np.sign(p_u(x_hat))]
-        p_norm = lambda x: abs(p_u(x))
-        P_lsi = [p_norm(x) for x in lsi_set]
+        new_coefficients = [mu * np.sign(p_u(x_hat)[0])]
+        p_norm = lambda x: np.abs(p_u(x))
+        P_lsi = p_norm(lsi_set)
         lsi_set_sorted = [
             x for _, x in sorted(zip(P_lsi, lsi_set), key=lambda t: t[0], reverse=True)
         ]
@@ -316,7 +276,7 @@ class LGCG:
             V_x, mu_x = self.build_V(p_u, u, x, all_V)
             if mu_x:
                 new_support.append(x)
-                new_coefficients.append(mu * np.sign(p_u(x)))
+                new_coefficients.append(mu * np.sign(p_u(x)[0]))
             all_V += V_x
         # Add unused old supports and coefficients
         for x, c in zip(u.support, u.coefficients):
@@ -331,7 +291,7 @@ class LGCG:
         u_plus_hat = u_0 * 1
         p_u = self.p(u)
         if len(u.coefficients):
-            max_P_A = max([abs(p_u(x)) for x in u.support])
+            max_P_A = np.max(np.abs(p_u(u.support)))
         else:
             max_P_A = 0
         true_Psi = self.Psi(u, p_u)
@@ -360,7 +320,7 @@ class LGCG:
                     u_plus = u_plus_tilde * 1
                     choice = "Step: GCG,"
                 # Peform SSN
-                K_support = np.transpose(np.array([self.k(x) for x in u_plus.support]))
+                K_support = self.kappa(u_plus.support).T
                 ssn = SSN(
                     K=K_support,
                     alpha=self.alpha,
@@ -378,37 +338,37 @@ class LGCG:
                     coefficients=u_raw[u_raw != 0].copy(),
                 )
                 p_u = self.p(u)
-                max_P_A = max([abs(p_u(x)) for x in u.support])
+                max_P_A = np.max(np.abs(p_u(u.support)))
                 true_Psi = self.Psi(u, p_u)
 
             # Find new support points
-            if Phi_k > 1e-2:
-                # Do not perform local logic
-                x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = (
-                    np.array([]),
-                    np.array([]),
-                    np.array([]),
-                    np.array([]),
-                    False,
-                )
-            else:
-                x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = self.lsi(
-                    p_u, u, epsilon, true_Psi
-                )
+            # if Phi_k > 1e-3:
+            #     # Do not perform local logic
+            #     x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = (
+            #         np.array([]),
+            #         np.array([]),
+            #         np.array([]),
+            #         np.array([]),
+            #         False,
+            #     )
+            # else:
+            x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = self.lsi(
+                p_u, u, epsilon, true_Psi
+            )
             x_k = np.array([bound[0] for bound in self.Omega])
             if self.explicit_Phi(p_u, u, Measure()) >= self.M * epsilon:
                 v_k = Measure()
                 choice += f"x_k: {True} GCG"
             elif len(x_tilde_lsi):
                 x_k = x_tilde_lsi
-                v_k = Measure([x_k], [self.M * np.sign(p_u(x_k))])
+                v_k = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
                 choice += f"x_k: {True} LSI"
             else:
                 x_k, global_valid = self.global_search(u, epsilon)
-                if abs(p_u(x_k)) < self.alpha:
+                if abs(p_u(x_k)[0]) < self.alpha:
                     v_k = Measure()  # The actual maximizer is v_k=0
                 else:
-                    v_k = Measure([x_k], [self.M * np.sign(p_u(x_k))])
+                    v_k = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
                 choice += f"x_k: {global_valid} GCG"
                 # In the future implement stopping for global search
 
@@ -419,7 +379,7 @@ class LGCG:
                     * (
                         max(
                             0,
-                            abs(p_u(x_check_lsi)) - max(self.alpha, max_P_A),
+                            abs(p_u(x_check_lsi)[0]) - max(self.alpha, max_P_A),
                         )
                     )
                     + true_Psi
@@ -427,7 +387,7 @@ class LGCG:
                 if not len(x_tilde_lsi):
                     # Check if a greater value of P has been found
                     Phi_k_contender = (
-                        self.M * (max(0, abs(p_u(x_k)) - max(self.alpha, max_P_A)))
+                        self.M * (max(0, abs(p_u(x_k)[0]) - max(self.alpha, max_P_A)))
                         + true_Psi
                     )
                     Phi_k = max(
@@ -435,7 +395,7 @@ class LGCG:
                     )  # Choose global max if LSI is valid prematurely
             else:
                 Phi_k = (
-                    self.M * (max(0, abs(p_u(x_k)) - max(self.alpha, max_P_A)))
+                    self.M * (max(0, abs(p_u(x_k)[0]) - max(self.alpha, max_P_A)))
                     + true_Psi
                 )  # Using this form of Phi guarantees that we cover the case v_k=0
 
@@ -517,7 +477,7 @@ class LGCG:
             v_k = Measure(support=np.array([x]), coefficients=[1])
             eta = min(1, self.explicit_Phi(p_u, u, v_k) / self.C)
             u_plus = u * (1 - eta) + v_k * eta
-            K_support = np.transpose(np.array([self.k(x) for x in u_plus.support]))
+            K_support = self.kappa(u_plus.support)
             ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
             u_raw = ssn.solve(tol=self.machine_precision, u_0=u_plus.coefficients)
             u_raw[np.abs(u_raw) < self.machine_precision] = 0
@@ -694,7 +654,7 @@ class LGCG:
                 steps_since_merging += 1
 
             # Low-dimensional step
-            K_support = np.transpose(np.array([self.k(x) for x in u_plus.support]))
+            K_support = self.k(u_plus.support)
             ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
             u_raw = ssn.solve(tol=local_Psi, u_0=u_plus.coefficients)
             u_raw[np.abs(u_raw) < self.machine_precision] = 0

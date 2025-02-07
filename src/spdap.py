@@ -56,6 +56,7 @@ class SPDAP:
         self.c = self.norm_K_star * self.L / np.sqrt(self.gamma)
         self.machine_precision = 1e-12
         self.mesh_resolution = mesh_resolution
+        self.batch_size = int(np.ceil(1e7 / self.Omega.shape[0]))
 
     def get_sample_size(
         self, confidence: float, mesh: float, domain: np.ndarray
@@ -148,7 +149,7 @@ class SPDAP:
                 jump_size = np.array([max(mesh, (best_val - P_val) / lipschitz)])
                 x += jump_size
             built_grid = True
-            phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
+            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
         logging.info(
             f"Construction step complete. Optimal value: {best_val:.3E}, mesh size: {mesh:.3E}, evaluated points: {point_counter}"
         )
@@ -176,34 +177,41 @@ class SPDAP:
                 logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
                 return best_x, True, phi_ux
             mesh /= 2
-            N_u = self.get_sample_size(confidence, mesh, domain)
-            sample = self.sample_domain(N_u, domain)
-            sampled = True
-            if sample_region == "Y":
-                features = sample
-            else:
-                features = self.kappa(sample)
-            P_vals = np.abs(features @ residuum_u)
-            max_ind = np.argmax(P_vals)
-            max_val = P_vals[max_ind]
-            if max_val > best_val:
+            N_k = self.get_sample_size(confidence, mesh, domain)
+            already_sampled = 0
+            while already_sampled < N_k:
+                # Batching
+                to_sample = N_k - already_sampled
+                sample_size = min(to_sample, self.batch_size)
+                sample = self.sample_domain(sample_size, domain)
+                sampled = True
                 if sample_region == "Y":
-                    best_x = self.inverse_kappa(features[max_ind].copy())[0]
+                    features = sample
                 else:
-                    best_x = sample[max_ind].copy()
-                best_val = max_val
-                phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
+                    features = self.kappa(sample)
+                P_vals = np.abs(features @ residuum_u)
+                max_ind = np.argmax(P_vals)
+                max_val = P_vals[max_ind]
+                if max_val > best_val:
+                    if sample_region == "Y":
+                        best_x = self.inverse_kappa(features[max_ind].copy())[0]
+                    else:
+                        best_x = sample[max_ind].copy()
+                    best_val = max_val
+                    phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+                del sample
+                already_sampled += sample_size
             logging.info(
-                f"Sample step complete. Incumbent: {best_val:.3E}, mesh: {mesh:.3E}, {N_u} points, time: {time.time() - now:.3E}"
+                f"Sample step complete. Incumbent: {best_val:.3E}, mesh: {mesh:.3E}, {N_k} points, time: {time.time() - now:.3E}"
             )
         logging.info("Sampling comlete.")
         return best_x, False, phi_ux
 
     def project_into_domain(self, x: np.ndarray, domain: np.ndarray) -> np.ndarray:
         # Project an array into domain
-        for i, bouds in zip(range(x.shape[1]), domain):
+        for i, bounds in zip(range(x.shape[1]), domain):
             column = x[:, i].copy()
-            x[:, i] = np.clip(column, bouds[0], bouds[1])
+            x[:, i] = np.clip(column, bounds[0], bounds[1])
         return x
 
     def determine_step_size_metropolis(
@@ -342,7 +350,7 @@ class SPDAP:
                 active_xs = np.append(active_xs, chains_xs[accepted_indices], axis=0)
                 active_vals = np.append(active_vals, chains_vals[accepted_indices])
             sampled = True
-            phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
+            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
                 f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, best: {best_val:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}"
             )
