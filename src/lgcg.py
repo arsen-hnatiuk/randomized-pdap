@@ -33,6 +33,7 @@ class LGCG:
         m: float,
         bar_m: float,
         L: float,
+        L_H: float,
         R: float,
     ) -> None:
         self.target = target
@@ -49,16 +50,18 @@ class LGCG:
         self.m = m
         self.bar_m = bar_m
         self.L = L
+        self.L_H = L_H
         self.norm_K_star = norm_K_star
         self.norm_K_star_L = norm_K_star_L
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.j = lambda u: self.f(u) + self.g(u.coefficients)
+        self.j_tilde = lambda pos, coef: self.f(Measure(pos, coef)) + self.g(coef)
         self.u_0 = Measure()
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.R = R
         self.global_search_resolution = int(
-            max([bound[1] - bound[0] for bound in self.Omega]) / (10 * self.R)
+            max([bound[1] - bound[0] for bound in self.Omega]) / self.R
         )
         self.grad_j = grad_j
         self.hess_j = hess_j
@@ -73,15 +76,18 @@ class LGCG:
             - self.g(v.coefficients)
         )
 
-    def Psi(self, u: Measure, p_u: Callable) -> np.ndarray:
-        # sup_v <p(u),v-u>+g(u)-g(v) over the support of u
-        constant_part = -u.duality_pairing(p_u) + self.g(u.coefficients)
-        if len(u.support):
-            max_P_A = np.max(np.abs(p_u(u.support)))
-        else:
-            max_P_A = 0
-        variable_part = max(0, self.M * (max_P_A - self.alpha))
-        return constant_part + variable_part
+    def project_into_omega(self, x: np.ndarray) -> np.ndarray:
+        # Project a point into Omega
+        for dimension, bounds in enumerate(self.Omega):
+            x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
+        return x
+
+    def project_into_domain(self, x: np.ndarray) -> np.ndarray:
+        # Project an array into Omega, parallelized
+        for i, bounds in zip(range(x.shape[1]), self.Omega):
+            column = x[:, i].copy()
+            x[:, i] = np.clip(column, bounds[0], bounds[1])
+        return x
 
     def lsi(
         self,
@@ -97,7 +103,6 @@ class LGCG:
                 np.array([]),
                 np.array([]),
                 np.array([]),
-                False,
             )  # No points to improve around
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         p_norm = lambda x: np.abs(p_u(x))
@@ -122,6 +127,9 @@ class LGCG:
             condition_1 = P_vals - original_P_vals < 2 * self.R * gradients_norms
             condition_2 = gradients_norms > condition_2_rhs
             processing_array = condition_1 | condition_2  # element-wise or
+
+            if not any(processing_array):
+                break
 
             active_indices = np.where(processing_array)[0]
             active_points = lsi_set[active_indices]
@@ -155,24 +163,9 @@ class LGCG:
             x_tilde = lsi_set[max_ind]
         else:
             x_tilde = np.array([])
-        return x_hat, x_tilde, x_check, lsi_set, True
+        return x_hat, x_tilde, x_check, lsi_set
 
-    def project_into_omega(self, x: np.ndarray) -> np.ndarray:
-        # Project a point into Omega
-        for dimension, bounds in enumerate(self.Omega):
-            x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
-        return x
-
-    def project_into_domain(self, x: np.ndarray) -> np.ndarray:
-        # Project an array into Omega, parallel
-        for i, bounds in zip(range(x.shape[1]), self.Omega):
-            column = x[:, i].copy()
-            x[:, i] = np.clip(column, bounds[0], bounds[1])
-        return x
-
-    def global_search(
-        self, u: Measure, epsilon: float, step_reductions: float = 20
-    ) -> tuple:
+    def global_search(self, u: Measure, epsilon: float) -> tuple:
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         p_norm = lambda x: np.abs(p_u(x))
@@ -215,21 +208,6 @@ class LGCG:
                     continue
                 d = np.linalg.solve(hessian, -gradient)  # Newton step
                 new_points[i] = point + d
-                # reduce_step_counter = 0
-                # step = 1
-                # while (
-                #     p_norm(new_point) <= p_norm(point)
-                #     and reduce_step_counter < step_reductions
-                # ):
-                #     step *= 0.25
-                #     reduce_step_counter += 1
-                #     new_point = self.project_into_omega(point + step * d)
-                # if (
-                #     p_norm(new_point) <= p_norm(point)
-                #     and reduce_step_counter == step_reductions
-                # ):
-                #     processing_array[ind] = False
-                # else:
             projected_new_points = self.project_into_domain(new_points).copy()
             p_vals = p_norm(projected_new_points)
             max_ind = np.argmax(grid_vals)
@@ -247,15 +225,19 @@ class LGCG:
             False,
         )  # Found the global maximum, but it does not satisfy the condition
 
-    def build_V(self, p_u: Callable, u: Measure, xi: np.ndarray, old_V: list) -> tuple:
+    def build_V(self, u: Measure, xi: np.ndarray, xi_val: float, old_V: list) -> tuple:
+        if not len(old_V):
+            old_V = [[1000] * self.Omega.shape[0]]
         V_local = []
         mu = 0
-        sign = np.sign(p_u(xi)[0])
-        for x, c in zip(u.support, u.coefficients):
+        sign = np.sign(xi_val)
+        support_distances = np.linalg.norm(u.support - xi, axis=1)
+        for s_dist, x, c in zip(support_distances, u.support, u.coefficients):
+            old_distances = np.linalg.norm(np.array(old_V) - x, axis=1)
             if (
-                all([not np.array_equal(x, arr) for arr in old_V])
+                all(old_distances > self.machine_precision)
                 and np.sign(c) == sign
-                and np.linalg.norm(x - xi) < 2 * self.R
+                and s_dist < 2 * self.R
             ):
                 V_local.append(x)
                 mu += abs(c)
@@ -265,39 +247,58 @@ class LGCG:
         self, p_u: Callable, u: Measure, x_hat: np.ndarray, lsi_set: list
     ) -> Measure:
         new_support = [x_hat]
-        all_V, mu = self.build_V(p_u, u, x_hat, [])
+        x_hat_val = p_u(x_hat)[0]
+        all_V, mu = self.build_V(u, x_hat, x_hat_val, [])
         new_coefficients = [mu * np.sign(p_u(x_hat)[0])]
-        p_norm = lambda x: np.abs(p_u(x))
-        P_lsi = p_norm(lsi_set)
-        lsi_set_sorted = [
-            x for _, x in sorted(zip(P_lsi, lsi_set), key=lambda t: t[0], reverse=True)
-        ]
-        for x in lsi_set_sorted:
-            V_x, mu_x = self.build_V(p_u, u, x, all_V)
+        p_lsi = p_u(lsi_set)
+        P_lsi = np.abs(p_lsi)
+        sorted_indices = np.argsort(P_lsi)[::-1]
+        lsi_set_sorted = lsi_set[sorted_indices]
+        p_lsi_sorted = p_lsi[sorted_indices]
+        for x, x_val in zip(lsi_set_sorted, p_lsi_sorted):
+            V_x, mu_x = self.build_V(u, x, x_val, all_V)
             if mu_x:
                 new_support.append(x)
                 new_coefficients.append(mu * np.sign(p_u(x)[0]))
             all_V += V_x
         # Add unused old supports and coefficients
+        if not len(all_V):
+            all_V = [[1000] * self.Omega.shape[0]]
         for x, c in zip(u.support, u.coefficients):
-            if all([not np.array_equal(x, arr) for arr in all_V]):
+            all_distances = np.linalg.norm(np.array(all_V) - x, axis=1)
+            if all(all_distances > self.machine_precision):
                 new_support.append(x)
                 new_coefficients.append(c)
         return Measure(new_support, new_coefficients)
 
-    def solve(self, tol: float, u_0: Measure = Measure(), Psi_0: float = 1) -> tuple:
+    def low_dimensional_step(self, u_plus: Measure, Psi: float) -> Measure:
+        if not len(u_plus.coefficients):
+            return u_plus
+        K_support = self.kappa(u_plus.support).T
+        ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
+        u_raw = ssn.solve(tol=Psi, u_0=u_plus.coefficients)
+        u_raw[np.abs(u_raw) < self.machine_precision] = 0
+        # Reconstruct u
+        u = Measure(
+            support=u_plus.support[u_raw != 0].copy(),
+            coefficients=u_raw[u_raw != 0].copy(),
+        )
+        return u
+
+    def lpdap(self, tol: float, u_0: Measure = Measure(), Psi_0: float = 1) -> tuple:
         u = u_0 * 1
-        u_plus_tilde = u_0 * 1
-        u_plus_hat = u_0 * 1
         p_u = self.p(u)
+        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+        u_plus = u_0 * 1
         if len(u.coefficients):
             max_P_A = np.max(np.abs(p_u(u.support)))
         else:
             max_P_A = 0
-        true_Psi = self.Psi(u, p_u)
+        Phi_A = np.max(self.M * (max_P_A - self.alpha), 0) + q_u
         epsilon = 0.5 * self.j(u) / self.M
         Psi_k = min(
-            self.gamma * self.sigma / (5 * self.norm_K_star**2 * self.L**2), Psi_0
+            self.gamma * self.sigma**2 / (16 * self.norm_K_star**2 * self.L**2),
+            Psi_0,
         )
         Phi_k = 1
         choice = "N/A"
@@ -311,93 +312,32 @@ class LGCG:
         objective_values = []
         steps = []
         while Phi_k > tol:
-            if k > 1:
+            if len(u_plus.coefficients):
                 # Low-dimensional step
-                if self.j(u_plus_hat) < self.j(u_plus_tilde):
-                    u_plus = u_plus_hat * 1
-                    choice = "Step: LSI,"
-                else:
-                    u_plus = u_plus_tilde * 1
-                    choice = "Step: GCG,"
-                # Peform SSN
-                K_support = self.kappa(u_plus.support).T
-                ssn = SSN(
-                    K=K_support,
-                    alpha=self.alpha,
-                    target=self.target,
-                    M=self.M,
-                    minimum_iterations=0,
-                )
-                u_raw = ssn.solve(
-                    tol=max(Psi_k, self.machine_precision), u_0=u_plus.coefficients
-                )
-                u_raw[np.abs(u_raw) < self.machine_precision] = 0
-                # Reconstruct u
-                u = Measure(
-                    support=u_plus.support[u_raw != 0].copy(),
-                    coefficients=u_raw[u_raw != 0].copy(),
-                )
+                u = self.low_dimensional_step(u_plus, Psi_k)
                 p_u = self.p(u)
+                q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
                 max_P_A = np.max(np.abs(p_u(u.support)))
-                true_Psi = self.Psi(u, p_u)
+                Phi_A = np.max(self.M * (max_P_A - self.alpha), 0) + q_u
 
-            # Find new support points
-            # if Phi_k > 1e-3:
-            #     # Do not perform local logic
-            #     x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = (
-            #         np.array([]),
-            #         np.array([]),
-            #         np.array([]),
-            #         np.array([]),
-            #         False,
-            #     )
-            # else:
-            x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set, lsi_valid = self.lsi(
-                p_u, u, epsilon, true_Psi
+            x_hat_lsi, x_tilde_lsi, x_check_lsi, lsi_set = self.lsi(
+                p_u, u, epsilon, Phi_A
             )
-            x_k = np.array([bound[0] for bound in self.Omega])
-            if self.explicit_Phi(p_u, u, Measure()) >= self.M * epsilon:
-                v_k = Measure()
-                choice += f"x_k: {True} GCG"
-            elif len(x_tilde_lsi):
+            if len(x_tilde_lsi):
                 x_k = x_tilde_lsi
-                v_k = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
-                choice += f"x_k: {True} LSI"
+                global_valid = True
             else:
                 x_k, global_valid = self.global_search(u, epsilon)
-                if abs(p_u(x_k)[0]) < self.alpha:
-                    v_k = Measure()  # The actual maximizer is v_k=0
-                else:
-                    v_k = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
-                choice += f"x_k: {global_valid} GCG"
-                # In the future implement stopping for global search
 
             # Build Phi_k
-            if lsi_valid:
-                Phi_k = (
-                    self.M
-                    * (
-                        max(
-                            0,
-                            abs(p_u(x_check_lsi)[0]) - max(self.alpha, max_P_A),
-                        )
-                    )
-                    + true_Psi
+            Phi_k_x_k = np.max(self.M * (np.abs(p_u(x_k))[0] - self.alpha), 0) + q_u
+            if len(x_check_lsi):
+                Phi_k_lsi = (
+                    np.max(self.M * (np.abs(p_u(x_check_lsi))[0] - self.alpha), 0) + q_u
                 )
-                if not len(x_tilde_lsi):
-                    # Check if a greater value of P has been found
-                    Phi_k_contender = (
-                        self.M * (max(0, abs(p_u(x_k)[0]) - max(self.alpha, max_P_A)))
-                        + true_Psi
-                    )
-                    Phi_k = max(
-                        Phi_k, Phi_k_contender
-                    )  # Choose global max if LSI is valid prematurely
             else:
-                Phi_k = (
-                    self.M * (max(0, abs(p_u(x_k)[0]) - max(self.alpha, max_P_A)))
-                    + true_Psi
-                )  # Using this form of Phi guarantees that we cover the case v_k=0
+                Phi_k_lsi = 0
+            Phi_k = max(Phi_k_x_k, Phi_k_lsi)
 
             # update metrics
             times.append(time.time() - initial_time)
@@ -411,13 +351,13 @@ class LGCG:
                 * self.M
                 * self.L
                 * self.norm_K_star
-                * np.sqrt(true_Psi)
+                * np.sqrt(Phi_A)
                 / np.sqrt(self.gamma)
-                + 2 * true_Psi
+                + 2 * Phi_A
             )
             if constant > Phi_k and Psi_k > self.machine_precision:
                 # Recompute step and update running metrics
-                Psi_k = Psi_k / 2
+                Psi_k = max(Psi_k / 2, self.machine_precision)
                 logging.info(
                     f"Recompute {s}, Psi_k:{Psi_k:.3E}, Phi_k:{Phi_k:.3E}, constant:{constant:.3E}"
                 )
@@ -425,15 +365,20 @@ class LGCG:
                 s += 1
                 continue
 
-            # Normal step, construct new iterate
-            eta = min(1, self.explicit_Phi(p_u, u, v_k) / self.C)
-            if not (len(x_tilde_lsi) or global_valid):
-                u_plus_tilde = u * (1 - eta) + v_k * eta
-                epsilon = 0.5 * Phi_k / self.M
+            # LGCG step
+            eta = min(1, Phi_k_x_k / self.C)
+            if Phi_k_x_k > q_u:
+                v_k = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
             else:
-                u_plus_tilde = u * (1 - eta) + v_k * eta
-            if lsi_valid:
-                v_hat = self.local_measure_constructor(p_u, u, x_hat_lsi, lsi_set)
+                v_k = Measure()
+            u_plus_hat = u * (1 - eta) + v_k * eta
+            if not global_valid:
+                # We have a global maximum x_k
+                epsilon = 0.5 * Phi_k_x_k / self.M
+
+            # LSI step
+            if len(x_hat_lsi):
+                v_tilde = self.local_measure_constructor(p_u, u, x_hat_lsi, lsi_set)
                 nu_constant = 4 * (
                     32
                     * self.L
@@ -442,12 +387,17 @@ class LGCG:
                     * (1 + self.L * self.norm_K_star / (np.sqrt(self.gamma)))
                     / self.theta
                 )
-                nu = min(1, abs(v_hat.coefficients[0]) / nu_constant)
-                u_plus_hat = u * (1 - nu) + v_hat * nu
+                nu = min(1, abs(v_tilde.coefficients[0]) / nu_constant)
+                u_plus_tilde = u * (1 - nu) + v_tilde * nu
             else:
-                u_plus_hat = (
-                    u_plus_tilde * 1
-                )  # Create a new measure with the same parameters
+                u_plus_tilde = u * 1  # Create a new measure with the same parameters
+
+            if self.j(u_plus_hat) < self.j(u_plus_tilde):
+                u_plus = u_plus_hat * 1
+                choice = f"Step: GCG, Lazy {global_valid}"
+            else:
+                u_plus = u_plus_tilde * 1
+                choice = f"Step: LSI, Lazy {global_valid}"
 
             # Update running metrics
             steps.append("normal")
@@ -458,38 +408,32 @@ class LGCG:
             k += 1
         return u, Phi_ks, times, supports, objective_values
 
-    def solve_exact(self, tol: float) -> tuple:
+    def pdap(self, tol: float) -> tuple:
         k = 1
         u = Measure()
         p_u = self.p(u)
-        x, global_valid = self.global_search(u, False)
+        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+        x, global_valid = self.global_search(u, 1000)
         P_value = np.abs(p_u(x))
+        Phi_k = np.max(self.M * (P_value - self.alpha), 0) + q_u
         P_values = [P_value]
         initial_time = time.time()
         times = [time.time() - initial_time]
         supports = [0]
         objective_values = [self.j(u)]
-        while (
-            len(u.coefficients) == 0
-            or P_value < self.alpha
-            or P_value - self.alpha > tol
-        ):
+        while len(u.coefficients) == 0 or Phi_k > tol:
             v_k = Measure(support=np.array([x]), coefficients=[1])
-            eta = min(1, self.explicit_Phi(p_u, u, v_k) / self.C)
+            eta = min(1, Phi_k / self.C)
             u_plus = u * (1 - eta) + v_k * eta
-            K_support = self.kappa(u_plus.support)
-            ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
-            u_raw = ssn.solve(tol=self.machine_precision, u_0=u_plus.coefficients)
-            u_raw[np.abs(u_raw) < self.machine_precision] = 0
-            u = Measure(
-                support=u_plus.support[u_raw != 0].copy(),
-                coefficients=u_raw[u_raw != 0].copy(),
-            )
+            u = self.low_dimensional_step(u_plus, self.machine_precision)
             p_u = self.p(u)
+            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+
             x, global_valid = self.global_search(u, 1000)
             P_value = np.abs(p_u(x))
+            Phi_k = np.max(self.M * (P_value - self.alpha), 0) + q_u
             logging.info(
-                f"{k}: P_value:{P_value-self.alpha:.3E}, support: {u.support}, coefs: {u.coefficients}, x: {x}"
+                f"{k}: Phi:{Phi_k:.3E}, support: {u.support}, coefs: {u.coefficients}, x: {x}"
             )
             logging.info("==============================================")
             k += 1
@@ -499,41 +443,36 @@ class LGCG:
             objective_values.append(self.j(u))
         return u, P_values, times, supports, objective_values
 
-    def local_merging(self, u: Measure, p_u: Callable) -> tuple:
-        sorting_values = [0] * len(u.support)
-        for ind, (x, c) in enumerate(zip(u.support, u.coefficients)):
-            for x_local, c_local in zip(u.support, u.coefficients):
-                if np.linalg.norm(x - x_local) < 2 * self.R:
-                    sorting_values[ind] += c_local * p_u(x_local)
+    def local_merging(self, u: Measure) -> tuple:
         tuples = [(x, c) for x, c in zip(u.support, u.coefficients)]
-        tuples_sorted = [
-            x
-            for _, x in sorted(
-                zip(sorting_values, tuples), key=lambda t: t[0], reverse=True
-            )
-        ]
-        clustered_tuples = []
-        already_clustered = []
-        for x, c in tuples_sorted:
-            if not len(already_clustered) or not np.any(
-                np.all(np.array(already_clustered) == x, axis=1)
-            ):
-                coefficient = 0
-                for x_local, c_local in tuples_sorted:
-                    if (
-                        not len(already_clustered)
-                        or not np.any(
-                            np.all(np.array(already_clustered) == x_local, axis=1)
-                        )
-                    ) and np.linalg.norm(x - x_local) < 2 * self.R:
-                        coefficient += c_local
-                        already_clustered.append(x_local)
-                clustered_tuples.append((x, coefficient))
-        return clustered_tuples
+        new_tuples = []
+        already_merged = []
+        for ind, (x, c) in enumerate(tuples):
+            if ind not in already_merged:
+                c_new = c
+                already_merged.append(ind)
+                for ind_local, (x_local, c_local) in enumerate(tuples):
+                    if ind_local not in already_merged:
+                        if np.linalg.norm(x - x_local) < 2 * self.R:
+                            c_new += c_local
+                            already_merged.append(ind_local)
+                new_tuples.append((x, c_new))
+        new_points, new_coefs = tuple(zip(*new_tuples))
+        new_points = np.array(list(new_points))
+        new_coefs = np.array(list(new_coefs))
+        return new_points, new_coefs
 
-    def compute_newton_step(
-        self, points: np.ndarray, coefs: np.ndarray, damped: bool
-    ) -> Measure:
+    def newton_step(
+        self,
+        points: np.ndarray,
+        coefs: np.ndarray,
+        beta: float,
+        damped: bool,
+        damping_root: float,
+    ) -> tuple:
+        if any(np.abs(coefs) < beta):
+            # Outside of the domain of j_tilde
+            return points, coefs
         grad_j_z = self.grad_j(points, coefs)
         hess_j_z = self.hess_j(points, coefs)
         if damped:
@@ -543,14 +482,22 @@ class LGCG:
                     -self.m
                     + np.sqrt(
                         self.m**2
-                        + 8 * self.m * self.L * self.bar_m**3 * np.linalg.norm(grad_j_z)
+                        + 32
+                        * self.m
+                        * self.L_H
+                        * self.bar_m**3
+                        * np.linalg.norm(grad_j_z)
                     )
                 )
-                / (4 * self.L * self.bar_m**3 * np.linalg.norm(grad_j_z)),
+                / (16 * self.L_H * self.bar_m**3 * np.linalg.norm(grad_j_z)),
             )
+            nu = nu ** (1 / damping_root)
         else:
             nu = 1
-        update_direction = np.linalg.solve(hess_j_z, grad_j_z)
+        try:
+            update_direction = np.linalg.solve(hess_j_z, grad_j_z)
+        except np.linalg.LinAlgError:
+            update_direction = np.zeros_like(grad_j_z)
         # Transform vector into tuples
         coefs -= nu * update_direction[-len(coefs) :]
         for i, point in enumerate(points):
@@ -561,122 +508,171 @@ class LGCG:
                 ]
             )
             points[i] = self.project_into_omega(new_point)
-        u_plus = Measure(points, coefs)
-        return u_plus
+        return points, coefs
 
-    def solve_newton(self, tol: float, merging_frequency=5, damped=True) -> tuple:
-        u = Measure()
-        p_u = self.p(u)
-        epsilon = 0.5 * self.j(u) / self.M
-        Psi_1 = self.gamma * self.sigma / (5 * self.norm_K_star**2 * self.L**2)
-        Psi_k = Psi_1
+    def lgcg_step(self, p_u: Callable, u: Measure, epsilon: float, q_u: float) -> tuple:
+        x_k, global_valid = self.global_search(u, epsilon)
+        Phi = np.max(self.M * (np.abs(p_u(x_k))[0] - self.alpha), 0) + q_u
+        eta = min(1, Phi / self.C)
+        if Phi > q_u:
+            v = Measure([x_k], [self.M * np.sign(p_u(x_k)[0])])
+        else:
+            v = Measure()
+        u_plus = u * (1 - eta) + v * eta
+        if not global_valid:
+            # We have a global maximum x_k
+            epsilon = 0.5 * Phi / self.M
+        return u_plus, epsilon, global_valid
+
+    def get_regularity_inequalities(
+        self, points, coefs, points_plus, coefs_plus, epsilon_plus, tol
+    ) -> tuple:
+        grad_j_z = self.grad_j(points, coefs)
+        norm_grad = np.linalg.norm(grad_j_z)
+        hess_j_z = self.hess_j(points, coefs)
+        j_tilde_diff = self.j_tilde(points_plus, coefs_plus) - self.j_tilde(
+            points, coefs
+        )
+        ineq73 = j_tilde_diff <= -0.125 * self.m * norm_grad**2
+        # logging.info(f"diff: {j_tilde_diff}, grad_norm: {norm_grad}")
+        try:
+            ineq75 = (
+                np.linalg.norm(np.linalg.solve(hess_j_z, grad_j_z)) / norm_grad
+                <= 2 * self.bar_m
+            )
+        except np.linalg.LinAlgError:
+            ineq75 = False
+        if self.M * epsilon_plus <= self.C:
+            ineq78 = norm_grad**2 >= self.M**2 * epsilon_plus**2 / (
+                2 * self.bar_m * self.C
+            )
+        else:
+            ineq78 = norm_grad**2 >= (2 * self.M * epsilon_plus - self.C) / (
+                2 * self.bar_m
+            )
+        tol_ineq = 2 * self.M * epsilon_plus >= tol
+        M_ineq = np.linalg.norm(coefs_plus, ord=1) <= self.M
+        return ineq73, ineq75, ineq78, tol_ineq, M_ineq
+
+    def newton(
+        self,
+        tol: float,
+        lgcg_frequency: int = 5,
+        beta: float = 1e-5,
+        damped=True,
+        damping_root: float = 1,
+    ) -> tuple:
+        u_minus = Measure()
+        epsilon = 0.5 * self.j(u_minus) / self.M
+        Psi = self.gamma * self.sigma / (16 * self.norm_K_star**2 * self.L**2)
         k = 1
-        steps_since_merging = 0
-        last_value_merging = self.j(u)
-        grad_norm = 1
-        merged = False
-        grad_norms = [grad_norm]
         initial_time = time.time()
         times = [time.time() - initial_time]
         supports = [0]
-        objective_values = [self.j(u)]
-        while True:
-            # Local merging
-            if len(u.coefficients):
-                c_points, c_coefs = tuple(zip(*self.local_merging(u, p_u)))
-                c_points = list(c_points)
-                c_coefs = list(c_coefs)
-                grad_j_z = self.grad_j(c_points, c_coefs)
-                grad_norm = np.linalg.norm(grad_j_z)
-                if (
-                    self.j(u) < last_value_merging - 1e-3
-                    and steps_since_merging > merging_frequency
-                ) or grad_norm < tol:
-                    # Force merging
-                    last_value_merging = self.j(u)
-                    steps_since_merging = 0
-                    u = Measure(c_points, c_coefs)
-                    merged = True
-                else:
-                    merged = False
+        inner_loop = [0]
+        objective_values = [self.j(u_minus)]
+        inner_lazy = 0
+        inner_total = 0
+        outer_lazy = 0
+        outer_total = 0
+        while 2 * self.M * epsilon > tol:
+            # LocalRoutine
+            if len(u_minus.coefficients):
+                s = 1
+                points, coefs = self.local_merging(u_minus)
+                u_ks = Measure(points, coefs)
+                p_u_ks = self.p(u_ks)
+                q_u_ks = self.g(u_ks.coefficients) - u_ks.duality_pairing(p_u_ks)
+                epsilon_ks = epsilon + 0.5 * (self.j(u_ks) - self.j(u_minus)) / self.M
+                points_plus, coefs_plus = self.newton_step(
+                    points.copy(), coefs.copy(), beta, damped, damping_root
+                )
+                u_ks_plus = Measure(points_plus, coefs_plus)
+                u_hat_plus, epsilon_ks_plus, global_valid = self.lgcg_step(
+                    p_u_ks, u_ks, epsilon_ks, q_u_ks
+                )
+                inner_lazy += int(global_valid)
+                inner_total += 1
 
-            # Stoppong criterion
-            if grad_norm < tol:
-                if choice != "newton":
-                    grad_norms.append(grad_norm)
+                # Regularity conditions
+                ineq73, ineq75, ineq78, tol_ineq, M_ineq = (
+                    self.get_regularity_inequalities(
+                        points, coefs, points_plus, coefs_plus, epsilon_ks_plus, tol
+                    )
+                )
+
+                logging.info(f"{ineq73}, {ineq75}, {ineq78}, {tol_ineq}, {M_ineq}")
+                while ineq73 and ineq75 and ineq78 and tol_ineq and M_ineq:
                     times.append(time.time() - initial_time)
-                    supports.append(len(u.support))
-                    objective_values.append(self.j(u))
-                break
+                    supports.append(len(u_ks.support))
+                    inner_loop.append(1)
+                    objective_values.append(self.j(u_ks))
+                    logging.info(
+                        f"{k}, {s}: lazy: {global_valid}, support: {u_ks.support}, coefs: {u_ks.coefficients}, epsilon: {epsilon_ks_plus}, objective: {self.j(u_ks):.3E}"
+                    )
 
-            # Newton step
-            if len(u.coefficients):
-                u_tilde_plus = self.compute_newton_step(c_points, c_coefs, damped)
-            else:
-                u_tilde_plus = u
-
-            # GCG step
-            global_valid = "N/A"
-            if grad_norm > 1e-3:  # Otherwise we assume that we're in Newton regime
-                if self.explicit_Phi(p_u, u, Measure()) >= self.M * epsilon:
-                    v_k = Measure()
-                    global_valid = True
-                else:
-                    x_k, global_valid = self.global_search(u, epsilon)
-                    if abs(p_u(x_k)) < self.alpha:
-                        v_k = Measure()  # The actual maximizer is v_k=0
+                    s += 1
+                    points, coefs = points_plus.copy(), coefs_plus.copy()
+                    u_ks = u_ks_plus * 1
+                    p_u_ks = self.p(u_ks)
+                    q_u_ks = self.g(u_ks.coefficients) - u_ks.duality_pairing(p_u_ks)
+                    points_plus, coefs_plus = self.newton_step(
+                        points.copy(), coefs.copy(), beta, damped, damping_root
+                    )
+                    u_ks_plus = Measure(points_plus, coefs_plus)
+                    if s % lgcg_frequency == 0:
+                        epsilon_ks = epsilon_ks_plus
+                        u_hat_plus, epsilon_ks_plus, global_valid = self.lgcg_step(
+                            p_u_ks, u_ks, epsilon_ks, q_u_ks
+                        )
+                        inner_lazy += int(global_valid)
+                        inner_total += 1
                     else:
-                        v_k = Measure([x_k], [self.M * np.sign(p_u(x_k))])
-                eta = min(1, self.explicit_Phi(p_u, u, v_k) / self.C)
-                if not global_valid:
-                    # We have a global maximum x_k
-                    u_hat_plus = u * (1 - eta) + v_k * eta
-                    epsilon = 0.5 * self.explicit_Phi(p_u, u, v_k) / self.M
-                else:
-                    u_hat_plus = u * (1 - eta) + v_k * eta
-            else:
-                u_hat_plus = u * 1
+                        global_valid = "N/A"
+                    ineq73, ineq75, ineq78, tol_ineq, M_ineq = (
+                        self.get_regularity_inequalities(
+                            points, coefs, points_plus, coefs_plus, epsilon_ks_plus, tol
+                        )
+                    )
+                    logging.info(f"{ineq73}, {ineq75}, {ineq78}, {tol_ineq}, {M_ineq}")
 
-            if (
-                self.j(u_hat_plus) > self.j(u_tilde_plus)
-                or abs(self.j(u_hat_plus) - self.j(u_tilde_plus))
-                < self.machine_precision
-            ):
-                choice = "newton"
-                u_plus = u_tilde_plus
-                local_Psi = Psi_1
-                steps_since_merging = 0
+                # Choose best iterate so far
+                all_iterates = [u_minus, u_ks, u_ks_plus, u_hat_plus]
+                iterate_values = [self.j(iterate) for iterate in all_iterates]
+                choice_index = np.argmin(iterate_values)
+                u_plus = all_iterates[choice_index] * 1
+                if not tol_ineq:
+                    epsilon = epsilon_ks_plus
             else:
-                choice = "gcg"
-                u_plus = u_hat_plus
-                local_Psi = Psi_k
-                Psi_k = max(Psi_k / 2, self.machine_precision)
-                steps_since_merging += 1
+                choice_index = 0
+                u_plus = u_minus * 1
 
-            # Low-dimensional step
-            K_support = self.k(u_plus.support)
-            ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
-            u_raw = ssn.solve(tol=local_Psi, u_0=u_plus.coefficients)
-            u_raw[np.abs(u_raw) < self.machine_precision] = 0
-            # Reconstruct u
-            u = Measure(
-                support=u_plus.support[u_raw != 0].copy(),
-                coefficients=u_raw[u_raw != 0].copy(),
-            )
+            u = self.low_dimensional_step(u_plus, Psi)
             p_u = self.p(u)
-            # if choice == "newton":
-            #     last_value_merging = self.j(u)
+            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+            Psi = max(Psi / 2, self.machine_precision)
 
-            logging.info(
-                f"{k}: {choice}, lazy: {global_valid}, merged {merged}, support: {u.support}, grad_norm:{grad_norm:.3E}, objective: {self.j(u):.3E}"
-            )
-            k += 1
-            grad_norms.append(grad_norm)
+            u_minus, epsilon, global_valid = self.lgcg_step(p_u, u, epsilon, q_u)
+            outer_lazy += int(global_valid)
+            outer_total += 1
+
             times.append(time.time() - initial_time)
             supports.append(len(u.support))
+            inner_loop.append(0)
             objective_values.append(self.j(u))
+            logging.info(
+                f"{k}: choice: {choice_index}, lazy: {global_valid}, support: {u.support}, epsilon: {epsilon}, objective: {self.j(u):.3E}"
+            )
+            k += 1
 
-        # Last merging
-        c_points, c_coefs = tuple(zip(*self.local_merging(u, p_u)))
-        u = Measure(c_points, c_coefs)
-        return u, grad_norms, times, supports, objective_values
+        return (
+            u,
+            times,
+            supports,
+            inner_loop,
+            inner_lazy,
+            inner_total,
+            outer_lazy,
+            outer_total,
+            objective_values,
+        )

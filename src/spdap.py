@@ -100,7 +100,7 @@ class SPDAP:
 
     def get_incumbent(self, u: Measure, p_u: Callable, sample_region: str) -> tuple:
         domain = self.Y if sample_region == "Y" else self.Omega
-        best_x = self.sample_domain(1, domain)[0]
+        best_x = self.sample_domain(1, domain)
         if sample_region == "Y":
             best_x = self.inverse_kappa(best_x)[0]
         best_val = np.abs(p_u(best_x)[0])
@@ -461,13 +461,13 @@ class SPDAP:
                 logging.info("==============================================")
 
             # Non-convex problem
-            if sampling == "stochastic":
-                x_k, stop, phi_bound = self.sample_x_k(
-                    u, p_u, residuum_u, q_u, tol, lipschitz, confidence, sample_region
-                )
-            elif sampling == "deterministic":
+            if sampling == "deterministic":
                 x_k, stop, phi_bound = self.construct_x_k(
                     u, p_u, residuum_u, q_u, tol, lipschitz, sample_region
+                )
+            elif sampling == "stochastic":
+                x_k, stop, phi_bound = self.sample_x_k(
+                    u, p_u, residuum_u, q_u, tol, lipschitz, confidence, sample_region
                 )
             elif sampling == "mcmc":
                 x_k, stop, phi_bound = self.sample_x_k_mcmc(
@@ -483,14 +483,20 @@ class SPDAP:
                 break  # Stopping criterion reached
 
             # Check for recompute
-            if (
-                8 * np.sqrt(Psi) * self.c * self.M > phi_bound
-                and Psi > self.machine_precision
-            ):
+            if len(u.coefficients):
+                max_P_A = np.max(np.abs(p_u(u.support)))
+            else:
+                max_P_A = 0
+            Phi_A = max(np.max(self.M * (max_P_A - self.alpha), 0) + q_u, 0)
+            condition_lhs = 4 * max(
+                self.M * self.c * np.sqrt(Phi_A) + Phi_A,
+                2 * self.M * self.c * np.sqrt(Phi_A) - Phi_A,
+            )
+            if condition_lhs > phi_bound and Psi > self.machine_precision:
                 # Recompute
                 s += 1
                 logging.info(f"Recompute {s}, Psi: {Psi:.3E}")
-                Psi /= 2
+                Psi = max(Psi / 2, self.machine_precision)
                 continue
 
             # Construct GCG step
