@@ -54,9 +54,10 @@ class SPDAP:
         self.residuum = lambda u: u.duality_pairing(self.kappa) - self.target
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
         self.c = self.norm_K_star * self.L / np.sqrt(self.gamma)
+        self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.machine_precision = 1e-12
         self.mesh_resolution = mesh_resolution
-        self.batch_size = int(np.ceil(1e7 / self.Omega.shape[0]))
+        self.batching_constant = 2e8
 
     def get_sample_size(
         self, confidence: float, mesh: float, domain: np.ndarray
@@ -179,10 +180,12 @@ class SPDAP:
             mesh /= 2
             N_k = self.get_sample_size(confidence, mesh, domain)
             already_sampled = 0
+            batching_factor = len(self.target) + self.Omega.shape[0] + 1
+            batch_size = int(self.batching_constant // batching_factor)
             while already_sampled < N_k:
                 # Batching
                 to_sample = N_k - already_sampled
-                sample_size = min(to_sample, self.batch_size)
+                sample_size = min(to_sample, batch_size)
                 sample = self.sample_domain(sample_size, domain)
                 sampled = True
                 if sample_region == "Y":
@@ -200,6 +203,8 @@ class SPDAP:
                     best_val = max_val
                     phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
                 del sample
+                del features
+                del P_vals
                 already_sampled += sample_size
             logging.info(
                 f"Sample step complete. Incumbent: {best_val:.3E}, mesh: {mesh:.3E}, {N_k} points, time: {time.time() - now:.3E}"
@@ -252,14 +257,21 @@ class SPDAP:
         lipschitz: float,
     ) -> list:
         # Remove points based on overlap and current best value, for MCMC
+        initial_size = len(vals)
+        now_filter = time.time()
         relevant_indices = vals > best_val - lipschitz * mesh
         filtered_xs = xs[relevant_indices]
         filtered_vals = vals[relevant_indices]
+        filtering_time = time.time() - now_filter
 
+        filtered_size = len(filtered_vals)
+        now_sorting = time.time()
         sorted_indices = np.argsort(filtered_vals)[::-1]
         sorted_xs = filtered_xs[sorted_indices]
         sorted_vals = filtered_vals[sorted_indices]
+        sorting_time = time.time() - now_sorting
 
+        now_dist = time.time()
         min_distance = max(self.R, mesh)
         chains_xs = np.array([sorted_xs[0]])
         chains_vals = np.array([sorted_vals[0]])
@@ -268,7 +280,15 @@ class SPDAP:
             if all(distances > min_distance):
                 chains_xs = np.append(chains_xs, [x], axis=0)
                 chains_vals = np.append(chains_vals, val)
-        return chains_xs, chains_vals, sorted_xs, sorted_vals
+            if len(chains_vals) >= 100:
+                break
+        dist_time = time.time() - now_dist
+
+        final_size = len(chains_vals)
+        # logging.info(
+        #     f"Sorting. Initial: {initial_size}, Filtered: {filtered_size}, Final: {final_size}, times: {filtering_time:.3E}, {sorting_time:.3E}, {dist_time:.3E}"
+        # )
+        return chains_xs, chains_vals
 
     def sample_x_k_mcmc(
         self,
@@ -300,22 +320,36 @@ class SPDAP:
         while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
             featurization_time = 0
+            separation_time = 0
+            step_time = 0
+            sample_time = 0
+            projection_time = 0
+            rest_time = 0
             if self.M * lipschitz * mesh < 0.25 * tol and sampled:
                 logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
                 return best_x, True, phi_ux
-            chains_xs, chains_vals, active_xs, active_vals = self.separate_points(
+            sep_now = time.time()
+            chains_xs, chains_vals = self.separate_points(
                 active_xs, active_vals, mesh, best_val, lipschitz
             )
+            active_xs = chains_xs.copy()
+            active_vals = chains_vals.copy()
+            separation_time += time.time() - sep_now
+            step_now = time.time()
             step_size = self.determine_step_size_metropolis(domain.shape[0], mesh)
             mesh = mesh_reduction * mesh
+            step_time += time.time() - step_now
+            sample_now = time.time()
             sample_updates = np.random.multivariate_normal(
                 mean=np.zeros(domain.shape[0]),
                 cov=step_size * np.eye(domain.shape[0]),
                 size=N * len(chains_vals),
             )
             uniform_tests = np.random.uniform(size=N * len(chains_vals))
+            sample_time += time.time() - sample_now
             for n in range(N):
                 # Metropolis-Hastings update
+                projection_now = time.time()
                 local_sample_updates = sample_updates[
                     n * len(chains_vals) : (n + 1) * len(chains_vals)
                 ]
@@ -324,14 +358,16 @@ class SPDAP:
                 ]
                 x_news_raw = chains_xs + local_sample_updates  # new trial points
                 x_news = self.project_into_domain(x_news_raw, domain)
+                projection_time += time.time() - projection_now
 
                 # Compute the P values of trial points
                 features_now = time.time()
                 features = self.kappa(x_news)
-                featurization_time += time.time() - features_now
                 x_new_vals = np.abs(features @ residuum_u)
+                featurization_time += time.time() - features_now
 
                 # Update the best value
+                rest_now = time.time()
                 best_index = np.argmax(x_new_vals)
                 tentative_best_val = x_new_vals[best_index]
                 if tentative_best_val > best_val:
@@ -349,10 +385,11 @@ class SPDAP:
                 # Add accepted new points to active tuples
                 active_xs = np.append(active_xs, chains_xs[accepted_indices], axis=0)
                 active_vals = np.append(active_vals, chains_vals[accepted_indices])
+                rest_time += time.time() - rest_now
             sampled = True
             phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, best: {best_val:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}"
+                f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}, separation: {separation_time:.3E}"  # , step: {step_time:.3E}, sample: {sample_time:.3E}, projection: {projection_time:.3E}, rest: {rest_time:.3E}"
             )
         logging.info(f"Sampling comlete.")
         return best_x, False, phi_ux
@@ -361,10 +398,12 @@ class SPDAP:
         new_support = []
         new_coefficients = []
         nu = 0
-        for pos, coef in zip(u.support, u.coefficients):
-            if np.linalg.norm(pos - x_k) > 2 * self.R and np.sign(coef) == np.sign(
-                p_u(pos)[0]
-            ):
+        dists = np.linalg.norm(u.support - x_k, axis=1)
+        p_vals_support = p_u(u.support)
+        for pos, coef, dist, val in zip(
+            u.support, u.coefficients, dists, p_vals_support
+        ):
+            if dist > 2 * self.R or np.sign(coef) != np.sign(val):
                 new_support.append(pos)
                 new_coefficients.append(coef)
             else:
@@ -385,7 +424,7 @@ class SPDAP:
         )
         return u
 
-    def gcg_step(
+    def sgcg_step(
         self,
         phi_bound: float,
         q: float,
@@ -394,22 +433,28 @@ class SPDAP:
         k: int,
         u: Measure,
     ) -> Measure:
-        if phi_bound == q:
+        if phi_bound <= q:
             v = Measure()
         else:
             v = Measure(
                 support=np.array([x]), coefficients=[self.M * np.sign(p_u(x)[0])]
             )
-        eta = 4 / (k + 5)
-        u_hat = u * (1 - eta) + v * eta
+        eta_hat_1 = 4 / (k + 5)
+        eta_hat_2 = min(1, 0.5 * phi_bound / self.C)
+        u_hat_1 = u * (1 - eta_hat_1) + v * eta_hat_1
+        u_hat_2 = u * (1 - eta_hat_2) + v * eta_hat_2
+        if self.j(u_hat_1) < self.j(u_hat_2):
+            u_hat = u_hat_1 * 1
+        else:
+            u_hat = u_hat_2 * 1
         return u_hat
 
-    def accelerated_step(self, u: Measure, p_u: Callable, x: np.ndarray):
+    def spdap_step(self, u: Measure, p_u: Callable, x: np.ndarray):
         nu_tilde, nu_bar = self.get_nu(u, p_u)
         v_check = self.construct_v_check(u, p_u, x)
         eta_check = min(
             1,
-            nu_tilde * self.theta / (160 * (self.L**2) * self.norm_K_star * nu_bar**2),
+            nu_tilde / (10 * self.c * nu_bar**2),
         )
         u_check = u * (1 - eta_check) + v_check * eta_check
         return u_check
@@ -422,8 +467,10 @@ class SPDAP:
         sampling: str = "stochastic",
         sample_region: str = "Omega",
     ) -> dict:
-        u = self.u_0
+        u = self.u_0 * 1
+        u_plus = self.u_0 * 1
         p_u = self.p(u)
+        choice = "N/A"
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         residuum_u = self.residuum(u)
         lipschitz = (
@@ -443,7 +490,7 @@ class SPDAP:
         supports = []
         objective_values = []
         while True:
-            if k > 0:
+            if len(u_plus.coefficients):
                 # Low-dimensional step
                 u = self.low_dimensional_step(u_plus, Psi)
 
@@ -456,7 +503,7 @@ class SPDAP:
                     else self.p_lipschitz * np.linalg.norm(residuum_u)
                 )
                 logging.info(
-                    f"{k}: Phi_bound {phi_bound:.3E}, support {u.support}, lipschitz: {lipschitz:.3E}"
+                    f"{k}: {choice}, Phi_bound {phi_bound:.3E}, q: {q_u:.3E}, support {u.support}, lipschitz: {lipschitz:.3E}"
                 )
                 logging.info("==============================================")
 
@@ -499,19 +546,21 @@ class SPDAP:
                 Psi = max(Psi / 2, self.machine_precision)
                 continue
 
-            # Construct GCG step
-            u_hat = self.gcg_step(phi_bound, q_u, x_k, p_u, k, u)
+            # Construct SGCG step
+            u_hat = self.sgcg_step(phi_bound, q_u, x_k, p_u, k, u)
 
             # Construct accelerated step
             if len(u.coefficients):
-                u_check = self.accelerated_step(u, p_u, x_k)
+                u_check = self.spdap_step(u, p_u, x_k)
             else:
                 u_check = u_hat * 1
 
             if self.j(u_hat) < self.j(u_check):
                 u_plus = u_hat * 1
+                choice = "SGCG"
             else:
                 u_plus = u_check * 1
+                choice = "SPDAP"
             k += 1
         logging.info(
             f"SGCG converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"

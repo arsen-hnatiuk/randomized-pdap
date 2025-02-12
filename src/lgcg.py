@@ -2,6 +2,7 @@ import numpy as np
 import logging
 import time
 from typing import Callable
+from sklearn.utils import gen_batches
 from lib.default_values import *
 from lib.ssn import SSN
 from lib.measure import Measure
@@ -67,6 +68,7 @@ class LGCG:
         self.hess_j = hess_j
         self.machine_precision = 1e-12
         self.stop_search = 5
+        self.batching_constant = 2e8
 
     def explicit_Phi(self, p: Callable, u: Measure, v: Measure) -> float:
         # <p(u),v-u>+g(u)-g(v)
@@ -194,31 +196,52 @@ class LGCG:
         )  # If the point is still being optimized
         point_steps = 0
         while any(processing_array) and point_steps < self.stop_search:
-            active_points = grid[processing_array]
-            new_points = np.zeros(active_points.shape)
             active_indices = np.where(processing_array)[0]
-            gradients = grad_P(active_points)
-            gradients_norms = np.linalg.norm(gradients, axis=1)
-            hessians = hess_P(active_points)
-            for i, (ind, point, gradient, grad_norm, hessian) in enumerate(
-                zip(active_indices, active_points, gradients, gradients_norms, hessians)
-            ):
-                if grad_norm < self.machine_precision:
-                    processing_array[ind] = False
-                    continue
-                d = np.linalg.solve(hessian, -gradient)  # Newton step
-                new_points[i] = point + d
-            projected_new_points = self.project_into_domain(new_points).copy()
-            p_vals = p_norm(projected_new_points)
-            max_ind = np.argmax(grid_vals)
-            max_val = grid_vals[max_ind]
-            phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
-            if phi_val >= self.M * epsilon:
-                return projected_new_points[max_ind], True  # Found a desired point
-            grid[active_indices] = projected_new_points
-            grid_vals[active_indices] = p_vals
+            batching_factor = (
+                len(self.target) * self.Omega.shape[0] * (self.Omega.shape[0] + 1)
+                + 2 * self.Omega.shape[0]
+                + 1
+            )
+            batch_size = int(self.batching_constant // batching_factor)
+            for batch in gen_batches(len(active_indices), batch_size):
+                batch_indices = active_indices[batch]
+                batch_points = grid[batch_indices]
+                new_points = np.zeros(batch_points.shape)
+                gradients = grad_P(batch_points)
+                gradients_norms = np.linalg.norm(gradients, axis=1)
+                hessians = hess_P(batch_points)
+                for i, (ind, point, gradient, grad_norm, hessian) in enumerate(
+                    zip(
+                        batch_indices,
+                        batch_points,
+                        gradients,
+                        gradients_norms,
+                        hessians,
+                    )
+                ):
+                    # if grad_norm < self.machine_precision:
+                    #     processing_array[ind] = False
+                    #     continue
+                    d = np.linalg.solve(hessian, -gradient)  # Newton step
+                    new_points[i] = point + d
+                projected_new_points = self.project_into_domain(new_points).copy()
+                p_vals = p_norm(projected_new_points)
+                max_ind = np.argmax(grid_vals)
+                max_val = grid_vals[max_ind]
+                phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
+                if phi_val >= self.M * epsilon:
+                    return projected_new_points[max_ind], True  # Found a desired point
+                grid[batch_indices] = projected_new_points
+                grid_vals[batch_indices] = p_vals
+
+                del new_points
+                del projected_new_points
+                del gradients
+                del hessians
+                del p_vals
 
             point_steps += 1
+
         ind = np.argmax(grid_vals)
         return (
             grid[ind],
