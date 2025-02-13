@@ -78,12 +78,6 @@ class LGCG:
             - self.g(v.coefficients)
         )
 
-    def project_into_omega(self, x: np.ndarray) -> np.ndarray:
-        # Project a point into Omega
-        for dimension, bounds in enumerate(self.Omega):
-            x[dimension] = min(max(x[dimension], bounds[0]), bounds[1])
-        return x
-
     def project_into_domain(self, x: np.ndarray) -> np.ndarray:
         # Project an array into Omega, parallelized
         for i, bounds in zip(range(x.shape[1]), self.Omega):
@@ -166,6 +160,44 @@ class LGCG:
         else:
             x_tilde = np.array([])
         return x_hat, x_tilde, x_check, lsi_set
+
+    def lsi_simple(
+        self,
+        p_u: Callable,
+        u: Measure,
+    ) -> tuple:
+        # Implementation of the local support improver
+        if not len(u.support):
+            return (
+                np.array([]),
+                np.array([]),
+                np.array([]),
+                np.array([]),
+            )  # No points to improve around
+        p_norm = lambda x: np.abs(p_u(x))
+        grad_P = self.grad_P(u)
+        hess_P = self.hess_P(u)
+        lsi_set = u.support.copy()
+        original_P_vals = p_norm(lsi_set)
+
+        point_steps = 0
+        while point_steps < self.stop_search:
+            gradients = grad_P(lsi_set)
+            hessians = hess_P(lsi_set)
+            for i, (point, gradient, hessian) in enumerate(
+                zip(lsi_set, gradients, hessians)
+            ):
+                d = np.linalg.solve(hessian, -gradient)  # Newton step
+                lsi_set[i] = point + d
+            lsi_set = self.project_into_domain(lsi_set).copy()
+            point_steps += 1
+
+        P_vals = p_norm(lsi_set)
+        hat_ind = np.argmax(P_vals - original_P_vals)
+        x_hat = lsi_set[hat_ind]
+        check_ind = np.argmax(P_vals)
+        x_check = lsi_set[check_ind]
+        return x_hat, x_check, lsi_set
 
     def global_search(self, u: Measure, epsilon: float) -> tuple:
         p_u = self.p(u)
@@ -415,6 +447,7 @@ class LGCG:
             else:
                 u_plus_tilde = u * 1  # Create a new measure with the same parameters
 
+            # Choose best step
             if self.j(u_plus_hat) < self.j(u_plus_tilde):
                 u_plus = u_plus_hat * 1
                 choice = f"Step: GCG, Lazy {global_valid}"
@@ -426,6 +459,108 @@ class LGCG:
             steps.append("normal")
             logging.info(
                 f"{k}: {choice}, Phi_k: {Phi_k}, epsilon: {epsilon}, support: {u.support}, coefs: {u.coefficients}"
+            )
+            logging.info("==============================================")
+            k += 1
+        return u, Phi_ks, times, supports, objective_values
+
+    def lpdap_simple(self, tol: float, u_0: Measure, Psi_0: float = 1) -> tuple:
+        u = u_0 * 1
+        p_u = self.p(u)
+        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+        u_plus = u_0 * 1
+        if len(u.coefficients):
+            max_P_A = np.max(np.abs(p_u(u.support)))
+        else:
+            max_P_A = 0
+        Phi_A = np.max(self.M * (max_P_A - self.alpha), 0) + q_u
+        Psi_k = min(
+            self.gamma * self.sigma**2 / (16 * self.norm_K_star**2 * self.L**2),
+            Psi_0,
+        )
+        Phi_k = 1
+        choice = "N/A"
+        k = 1
+        s = 1
+        Phi_ks = []
+        initial_time = time.time()
+        times = []
+        supports = []
+        objective_values = []
+        steps = []
+        while Phi_k > tol:
+            if len(u_plus.coefficients):
+                # Low-dimensional step
+                u = self.low_dimensional_step(u_plus, Psi_k)
+                p_u = self.p(u)
+                q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+                max_P_A = np.max(np.abs(p_u(u.support)))
+                Phi_A = np.max(self.M * (max_P_A - self.alpha), 0) + q_u
+
+            x_hat_lsi, x_check_lsi, lsi_set = self.lsi_simple(p_u, u)
+
+            # Build Phi_k
+            Phi_k = np.max(self.M * (np.abs(p_u(x_check_lsi))[0] - self.alpha), 0) + q_u
+
+            # update metrics
+            times.append(time.time() - initial_time)
+            supports.append(len(u.support))
+            objective_values.append(self.j(u))
+            Phi_ks.append(Phi_k)
+
+            # Prepare and check for recompute
+            constant = (
+                12
+                * self.M
+                * self.L
+                * self.norm_K_star
+                * np.sqrt(Phi_A)
+                / np.sqrt(self.gamma)
+                + 2 * Phi_A
+            )
+            if constant > Phi_k and Psi_k > self.machine_precision:
+                # Recompute step and update running metrics
+                Psi_k = max(Psi_k / 2, self.machine_precision)
+                logging.info(
+                    f"Recompute {s}, Psi_k:{Psi_k:.3E}, Phi_k:{Phi_k:.3E}, constant:{constant:.3E}"
+                )
+                steps.append("recompute")
+                s += 1
+                continue
+
+            # LGCG step
+            eta = min(1, Phi_k / self.C)
+            if Phi_k > q_u:
+                v_k = Measure([x_check_lsi], [self.M * np.sign(p_u(x_check_lsi)[0])])
+            else:
+                v_k = Measure()
+            u_plus_hat = u * (1 - eta) + v_k * eta
+
+            # LSI step
+            v_tilde = self.local_measure_constructor(p_u, u, x_hat_lsi, lsi_set)
+            nu_constant = 4 * (
+                32
+                * self.L
+                * self.M**2
+                * self.norm_K_star_L**2
+                * (1 + self.L * self.norm_K_star / (np.sqrt(self.gamma)))
+                / self.theta
+            )
+            nu = min(1, abs(v_tilde.coefficients[0]) / nu_constant)
+            u_plus_tilde = u * (1 - nu) + v_tilde * nu
+
+            # Choose best step
+            if self.j(u_plus_hat) < self.j(u_plus_tilde):
+                u_plus = u_plus_hat * 1
+                choice = f"Step: GCG"
+            else:
+                u_plus = u_plus_tilde * 1
+                choice = f"Step: LSI"
+
+            # Update running metrics
+            steps.append("normal")
+            logging.info(
+                f"{k}: {choice}, Phi_k: {Phi_k}, support: {u.support}, coefs: {u.coefficients}"
             )
             logging.info("==============================================")
             k += 1
@@ -530,7 +665,8 @@ class LGCG:
                     i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
                 ]
             )
-            points[i] = self.project_into_omega(new_point)
+            points[i] = new_point.copy()
+        points = self.project_into_domain(points)
         return points, coefs
 
     def lgcg_step(self, p_u: Callable, u: Measure, epsilon: float, q_u: float) -> tuple:

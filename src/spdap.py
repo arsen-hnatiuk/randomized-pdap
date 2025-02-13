@@ -303,7 +303,7 @@ class SPDAP:
         N = 90  # sample size 99% confidence
         domain = self.Y if sample_region == "Y" else self.Omega
         mesh_reduction = 1 / (mesh_reduction_factor ** (1 / domain.shape[0]))
-        mesh = max([bound[1] - bound[0] for bound in domain])
+        max_mesh = max([bound[1] - bound[0] for bound in domain])
 
         if len(u.support):
             active_xs = u.support
@@ -314,6 +314,10 @@ class SPDAP:
         best_index = np.argmax(active_vals)
         best_val = active_vals[best_index]
         best_x = active_xs[best_index]
+
+        distances = sp.spatial.distance_matrix(active_xs, active_xs).flatten()
+        distances[distances == 0] = max_mesh
+        mesh = np.min(distances)
 
         phi_ux = 0  # we want to sample at least once
         sampled = False
