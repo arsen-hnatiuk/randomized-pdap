@@ -60,15 +60,25 @@ class SPDAP:
         self.batching_constant = 2e8
 
     def get_sample_size(
-        self, confidence: float, mesh: float, domain: np.ndarray
+        self, confidence: float, mesh: float, sample_region: str
     ) -> int:
         # Sample size for a uniform distribution in the given sampling region
-        dims = domain.shape[0]
-        total_vol = 1
-        for bounds in domain:
-            total_vol *= bounds[1] - bounds[0]
-        area_vol = np.pi ** (dims / 2) * mesh**dims / sp.special.gamma(dims / 2 + 1)
-        base = 1 - area_vol / total_vol
+        if sample_region == "sphere":
+            # Sample from a 0-centered unit sphere of dim(Omega)+1 dimensions
+            dims = self.Omega.shape[0] + 1
+            angle = np.arccos(1 - mesh**2 / 2)
+            relative_area = sp.special.betainc(
+                0.5 * (dims - 1), 0.5, np.sin(angle) ** 2
+            )
+        else:
+            domain = self.Y if sample_region == "Y" else self.Omega
+            dims = domain.shape[0]
+            total_vol = 1
+            for bounds in domain:
+                total_vol *= bounds[1] - bounds[0]
+            area_vol = np.pi ** (dims / 2) * mesh**dims / sp.special.gamma(dims / 2 + 1)
+            relative_area = area_vol / total_vol
+        base = 1 - relative_area
         target_val = 1 - confidence
         size = int(np.emath.logn(base, target_val)) + 1
         return size
@@ -80,8 +90,20 @@ class SPDAP:
             columns.append(
                 np.random.sample((size, 1)) * (bounds[1] - bounds[0]) + bounds[0]
             )
-        matrix = np.concatenate(columns, axis=1)
-        return matrix
+        sample = np.concatenate(columns, axis=1)
+        return sample
+
+    def sample_sphere(self, size: int) -> np.ndarray:
+        # Sample from a 0-centered unit sphere of dim(Omega)+1 dimensions
+        dimensions = self.Omega.shape[0] + 1
+        sample_raw = np.random.multivariate_normal(
+            mean=np.zeros(dimensions),
+            cov=np.eye(dimensions),
+            size=size,
+        )
+        sample_norms = np.linalg.norm(sample_raw, axis=1)
+        sample = np.divide(sample_raw, sample_norms.reshape(-1, 1))
+        return sample
 
     def get_nu(self, u: Measure, p_u: Callable) -> tuple:
         nu_tilde = self.M
@@ -100,10 +122,13 @@ class SPDAP:
         return nu_tilde, nu_bar
 
     def get_incumbent(self, u: Measure, p_u: Callable, sample_region: str) -> tuple:
-        domain = self.Y if sample_region == "Y" else self.Omega
-        best_x = self.sample_domain(1, domain)
-        if sample_region == "Y":
-            best_x = self.inverse_kappa(best_x)[0]
+        if sample_region == "sphere":
+            best_x = self.sample_sphere(1)
+        else:
+            domain = self.Y if sample_region == "Y" else self.Omega
+            best_x = self.sample_domain(1, domain)
+            if sample_region == "Y":
+                best_x = self.inverse_kappa(best_x)[0]
         best_val = np.abs(p_u(best_x)[0])
         if len(u.support):
             P_vals = np.abs(p_u(u.support))
@@ -178,7 +203,7 @@ class SPDAP:
                 logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
                 return best_x, True, phi_ux
             mesh /= 2
-            N_k = self.get_sample_size(confidence, mesh, domain)
+            N_k = self.get_sample_size(confidence, mesh, sample_region)
             already_sampled = 0
             batching_factor = len(self.target) + self.Omega.shape[0] + 1
             batch_size = int(self.batching_constant // batching_factor)
@@ -186,7 +211,10 @@ class SPDAP:
                 # Batching
                 to_sample = N_k - already_sampled
                 sample_size = min(to_sample, batch_size)
-                sample = self.sample_domain(sample_size, domain)
+                if sample_region == "sphere":
+                    sample = self.sample_sphere(sample_size)
+                else:
+                    sample = self.sample_domain(sample_size, domain)
                 sampled = True
                 if sample_region == "Y":
                     features = sample
