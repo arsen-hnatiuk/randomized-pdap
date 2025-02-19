@@ -240,12 +240,17 @@ class SPDAP:
         logging.info("Sampling comlete.")
         return best_x, False, phi_ux
 
-    def project_into_domain(self, x: np.ndarray, domain: np.ndarray) -> np.ndarray:
+    def project_into_domain(self, x: np.ndarray, sample_region: str) -> np.ndarray:
         # Project an array into domain
-        for i, bounds in zip(range(x.shape[1]), domain):
-            column = x[:, i].copy()
-            x[:, i] = np.clip(column, bounds[0], bounds[1])
-        return x
+        if sample_region == "sphere":
+            norms = np.linalg.norm(x, axis=1)
+            return np.divide(x, norms.reshape(-1, 1))
+        else:
+            domain = self.Y if sample_region == "Y" else self.Omega
+            for i, bounds in zip(range(x.shape[1]), domain):
+                column = x[:, i].copy()
+                x[:, i] = np.clip(column, bounds[0], bounds[1])
+            return x
 
     def determine_step_size_metropolis(
         self, domain_dimension: int, mesh: float
@@ -329,14 +334,20 @@ class SPDAP:
         mesh_reduction_factor: float = 20,
     ) -> tuple:
         N = 90  # sample size 99% confidence
-        domain = self.Y if sample_region == "Y" else self.Omega
+        if sample_region == "sphere":
+            domain = np.array([[0, 1] for _ in range(self.Omega.shape[0] + 1)])
+        else:
+            domain = self.Y if sample_region == "Y" else self.Omega
         mesh_reduction = 1 / (mesh_reduction_factor ** (1 / domain.shape[0]))
         max_mesh = max([bound[1] - bound[0] for bound in domain])
 
         if len(u.support):
             active_xs = u.support
         else:
-            active_xs = self.sample_domain(1, domain)
+            if sample_region == "sphere":
+                active_xs = self.sample_sphere(1)
+            else:
+                active_xs = self.sample_domain(1, domain)
         active_features = self.kappa(active_xs)
         active_vals = np.abs(active_features @ residuum_u)
         best_index = np.argmax(active_vals)
@@ -345,7 +356,7 @@ class SPDAP:
 
         distances = sp.spatial.distance_matrix(active_xs, active_xs).flatten()
         distances[distances == 0] = max_mesh
-        mesh = np.min(distances)
+        mesh = max(np.min(distances), self.R)
 
         phi_ux = 0  # we want to sample at least once
         sampled = False
@@ -389,7 +400,7 @@ class SPDAP:
                     n * len(chains_vals) : (n + 1) * len(chains_vals)
                 ]
                 x_news_raw = chains_xs + local_sample_updates  # new trial points
-                x_news = self.project_into_domain(x_news_raw, domain)
+                x_news = self.project_into_domain(x_news_raw, sample_region)
                 projection_time += time.time() - projection_now
 
                 # Compute the P values of trial points

@@ -36,6 +36,7 @@ class LGCG:
         L: float,
         L_H: float,
         R: float,
+        projection: str = "box",  # box or sphere
     ) -> None:
         self.target = target
         self.kappa = kappa
@@ -61,6 +62,7 @@ class LGCG:
         self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.R = R
+        self.projection = projection
         self.global_search_resolution = int(
             max([bound[1] - bound[0] for bound in self.Omega]) / self.R
         )
@@ -79,11 +81,15 @@ class LGCG:
         )
 
     def project_into_domain(self, x: np.ndarray) -> np.ndarray:
-        # Project an array into Omega, parallelized
-        for i, bounds in zip(range(x.shape[1]), self.Omega):
-            column = x[:, i].copy()
-            x[:, i] = np.clip(column, bounds[0], bounds[1])
-        return x
+        # Project an array into domain, parallelized
+        if self.projection == "sphere":
+            norms = np.linalg.norm(x, axis=1)
+            return np.divide(x, norms.reshape(-1, 1))
+        else:
+            for i, bounds in zip(range(x.shape[1]), self.Omega):
+                column = x[:, i].copy()
+                x[:, i] = np.clip(column, bounds[0], bounds[1])
+            return x
 
     def lsi(
         self,
@@ -199,24 +205,41 @@ class LGCG:
         x_check = lsi_set[check_ind]
         return x_hat, x_check, lsi_set
 
+    def get_grid(self):
+        if self.projection == "sphere":
+            dimensions = self.Omega.shape[0] + 1
+            sample_raw = np.random.multivariate_normal(
+                mean=np.zeros(dimensions),
+                cov=np.eye(dimensions),
+                size=10000,
+            )
+            sample_norms = np.linalg.norm(sample_raw, axis=1)
+            sample = np.divide(sample_raw, sample_norms.reshape(-1, 1))
+            return sample
+        else:
+            grid = (
+                np.array(
+                    np.meshgrid(
+                        *(
+                            np.linspace(
+                                bound[0], bound[1], self.global_search_resolution
+                            )
+                            for bound in self.Omega
+                        )
+                    )
+                )
+                .reshape(len(self.Omega), -1)
+                .T
+            )
+            return grid
+
     def global_search(self, u: Measure, epsilon: float) -> tuple:
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         p_norm = lambda x: np.abs(p_u(x))
         grad_P = self.grad_P(u)
         hess_P = self.hess_P(u)
-        grid = (
-            np.array(
-                np.meshgrid(
-                    *(
-                        np.linspace(bound[0], bound[1], self.global_search_resolution)
-                        for bound in self.Omega
-                    )
-                )
-            )
-            .reshape(len(self.Omega), -1)
-            .T
-        )
+        grid = self.get_grid()
         grid_vals = p_norm(grid)
         max_ind = np.argmax(grid_vals)
         max_val = grid_vals[max_ind]
