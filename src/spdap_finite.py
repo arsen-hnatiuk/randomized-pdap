@@ -3,8 +3,9 @@ import scipy as sp
 import pandas as pd
 import logging
 import time
-from sissopp import FeatureSpace
-from sissopp.py_interface import import_dataframe
+
+# from sissopp import FeatureSpace
+# from sissopp.py_interface import import_dataframe
 from lib.default_values import *
 from lib.ssn import SSN
 
@@ -38,6 +39,8 @@ class SPDAP_Finite:
         self.alpha = alpha
         self.g = get_default_g(self.alpha)
         self.L = 1
+        self.gamma = 0.5
+        self.sigma = 1e-4
         self.R = R
         self.norm_K = np.max(
             [np.linalg.norm(row) for row in np.transpose(self.K)]
@@ -49,94 +52,90 @@ class SPDAP_Finite:
         self.M = self.j(self.u_0) / self.alpha  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K**2  # Smoothness constant
         self.index_mapping = np.array(range(self.size))
-        self.machine_precision = 1e-11
+        self.machine_precision = 1e-12
 
-    def get_rho(self, K: np.ndarray, u: np.ndarray) -> np.ndarray:
+    def get_residuum(self, K: np.ndarray, u: np.ndarray) -> np.ndarray:
         inner = np.matmul(K, u)
         if not inner.shape[0]:
             inner = np.array([0] * len(self.target))
         return inner - self.target
 
-    def q(self, u: np.ndarray, rho: np.ndarray, support: np.ndarray) -> float:
+    def q(self, u: np.ndarray, residuum: np.ndarray, support: np.ndarray) -> float:
         # \alpha||u||_1-<u,p_u>
         left = self.g(u)
-        right = -self.K_transpose[support] @ rho @ u[support]
+        right = -self.K_transpose[support] @ residuum @ u[support]
         return left - right
 
     def get_sample_size(self, confidence: float, mesh: float) -> int:
         beta = 1 - (mesh**2) / 2  # cos of the angle describing the spherical cap
         n = 0.5 * (len(self.target) - 1)
         sin_square = np.sin(np.arccos(beta)) ** 2
-        proportion = 0.5 * sp.special.betainc(
+        relative_area = 0.5 * sp.special.betainc(
             0.5, 0.5, sin_square
         )  # Area of cap/Area of sphere
-        inner_part_original = 1 - proportion
-        inner_part = inner_part_original**2
-        size = 2
-        while inner_part > 1 - confidence:
-            size += 1
-            if size == self.size:
-                return size  # Must sample all points
-            inner_part *= inner_part_original
+        base = 1 - relative_area
+        target_val = 1 - confidence
+        size = min(int(np.emath.logn(base, target_val)) + 1, self.size)
         return size
 
-    def get_incumbent(self, support: np.ndarray, rho: np.ndarray) -> tuple:
+    def get_incumbent(self, support: np.ndarray, residuum: np.ndarray) -> tuple:
         incumbent_x = np.random.choice(self.size, 1)[0]
-        incumbent_value = np.abs(self.K_transpose[incumbent_x] @ rho)
-        for pos in support:
-            P_value = np.abs(self.K_transpose[pos] @ rho)
-            if P_value > incumbent_value:
-                incumbent_x = pos
-                incumbent_value = P_value
-        return incumbent_x, incumbent_value
+        incumbent_val = np.abs(self.K_transpose[incumbent_x] @ residuum)
+        support_vals = np.abs(self.K_transpose[support] @ residuum)
+        max_ind = np.argmax(support_vals)
+        max_val = support_vals[max_ind]
+        if max_val > incumbent_val:
+            incumbent_x = support[max_ind]
+            incumbent_val = max_val
+        return incumbent_x, incumbent_val
 
     def sample_x_k(
         self,
         support: np.ndarray,
-        rho: np.ndarray,
+        residuum: np.ndarray,
         q_u: float,
         tol: float,
         lipschitz: float,
         confidence: float,
     ) -> tuple:
         mesh = 1
-        incumbent_x, incumbent_value = self.get_incumbent(support, rho)
-        phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+        best_x, best_val = self.get_incumbent(support, residuum)
+        phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
         N_u = 1
         while phi_ux < 3 * self.M * lipschitz * mesh:
             now = time.time()
             if self.M * lipschitz * mesh < 0.25 * tol:
                 logging.info("Optimality reached.")
-                return incumbent_x, True, phi_ux
+                return best_x, True, phi_ux
             elif N_u == self.size:
                 if phi_ux < tol:
                     logging.info("Optimality reached.")
-                    return incumbent_x, True, phi_ux
+                    return best_x, True, phi_ux
                 else:
                     logging.info("Sampling complete: all points sampled.")
-                    return incumbent_x, False, phi_ux
+                    return best_x, False, phi_ux
             mesh /= 2
             N_u = self.get_sample_size(confidence, mesh)
             if N_u == self.size:
                 sample = list(range(self.size))
-                P_values = np.abs(self.K_transpose @ rho)
+                P_vals = np.abs(self.K_transpose @ residuum)
             else:
                 sample = np.random.choice(self.size, N_u, replace=False)
-                P_values = np.abs(self.K_transpose[sample] @ rho)
-            pre_tentative_x = np.argmax(P_values)  # index in sample
-            tentative_x = sample[pre_tentative_x]  # Index in K
-            tentative_value = P_values[pre_tentative_x]
-            if tentative_value > incumbent_value:
-                incumbent_x = tentative_x
-                incumbent_value = tentative_value
-                phi_ux = np.max(self.M * (incumbent_value - self.alpha), 0) + q_u
+                P_vals = np.abs(self.K_transpose[sample] @ residuum)
+            max_sample_ind = np.argmax(P_vals)  # index in sample
+            max_ind = sample[max_sample_ind]  # Index in K
+            max_val = P_vals[max_sample_ind]
+            if max_val > best_val:
+                best_x = max_ind
+                best_val = max_val
+                phi_ux = np.max(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
-                f"Sample step complete. Incumbent: {incumbent_value:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
+                f"Sample step complete. Incumbent: {best_val:.3E}, mesh: {mesh:.3E}, sample: {N_u}, time: {time.time() - now:.3E}"
             )
         logging.info(
             f"Sampling comlete. Mesh constant: {3 * self.M * lipschitz * mesh:.3E}"
         )
-        return incumbent_x, False, phi_ux
+        return best_x, False, phi_ux
 
     def reduce_K(self, support: np.ndarray) -> None:
         # Screen through the features and keep only those that are within the R-ball of the support
@@ -159,14 +158,15 @@ class SPDAP_Finite:
         adapted = False
         u = self.u_0
         support = np.where(u != 0)[0]
-        rho = self.get_rho(self.K[:, support], u[support])
-        p_u = lambda x: -self.K_transpose[x] @ rho
-        lipschitz = np.linalg.norm(rho)  # Lipschitz constant of P_k
-        q_u = self.q(u, rho, support)
+        residuum = self.get_residuum(self.K[:, support], u[support])
+        p_u = lambda x: -self.K_transpose[x] @ residuum
+        lipschitz = np.linalg.norm(residuum)  # Lipschitz constant of P_k
+        q_u = self.q(u, residuum, support)
+        Psi = self.gamma * self.sigma**2 / (16 * self.norm_K**2 * self.L**2)
         k = 1
         while True:
             x_k, stop, phi_bound = self.sample_x_k(
-                support, rho, q_u, tol, lipschitz, confidence
+                support, residuum, q_u, tol, lipschitz, confidence
             )
             logging.info(f"{k}: Phi bound {phi_bound:.3E}, support {support}")
             if stop:
@@ -175,31 +175,35 @@ class SPDAP_Finite:
             v = self.M * np.sign(p_u(x_k)) * np.eye(1, self.K.shape[1], x_k)[0]
             u_plus = (1 - eta) * u + eta * v
 
+            if x_k in support:
+                # Update low-dimensionsal tolerance
+                Psi = max(self.machine_precision, Psi / 2)
+
             # Low-dimensional optimization
             support_extended = np.where(u_plus != 0)[0]
             K_support = self.K[:, support_extended]
             ssn = SSN(K=K_support, alpha=self.alpha, target=self.target, M=self.M)
-            u_raw = ssn.solve(tol=self.machine_precision, u_0=u[support_extended])
+            u_raw = ssn.solve(tol=Psi, u_0=u[support_extended])
             u_raw[np.abs(u_raw) < self.machine_precision] = 0
-
             u = np.zeros(self.size)
             for ind, pos in enumerate(support_extended):
                 u[pos] = u_raw[ind]
             support = np.where(u != 0)[0]
-            if phi_bound < local_precision and not adapted:
-                # adapt to new K
-                self.reduce_K(support)
-                u_new = np.zeros(self.size)
-                for ind, pos in enumerate(self.index_mapping):
-                    u_new[ind] = u[pos]
-                u = u_new
-                support = np.where(u != 0)[0]
-                adapted = True
 
-            rho = self.get_rho(self.K[:, support], u[support])
-            p_u = lambda x: -self.K_transpose[x] @ rho
-            lipschitz = np.linalg.norm(rho)  # Lipschitz constant of P_k
-            q_u = self.q(u, rho, support)
+            # if phi_bound < local_precision and not adapted:
+            #     # adapt to new K
+            #     self.reduce_K(support)
+            #     u_new = np.zeros(self.size)
+            #     for ind, pos in enumerate(self.index_mapping):
+            #         u_new[ind] = u[pos]
+            #     u = u_new
+            #     support = np.where(u != 0)[0]
+            #     adapted = True
+
+            residuum = self.get_residuum(self.K[:, support], u[support])
+            p_u = lambda x: -self.K_transpose[x] @ residuum
+            lipschitz = np.linalg.norm(residuum)  # Lipschitz constant of P_k
+            q_u = self.q(u, residuum, support)
 
             k += 1
         logging.info(
@@ -241,7 +245,7 @@ class SPDAP_Finite_Generator:
         self.j = lambda K, u: 0.5 * np.linalg.norm(
             np.matmul(K, u) - self.target
         ) ** 2 + self.g(u)
-        self.rho = lambda K, u: np.matmul(K, u) - self.target
+        self.residuum = lambda K, u: np.matmul(K, u) - self.target
         self.M = (
             self.j(np.zeros((len(self.target), 1)), np.zeros(1)) / self.alpha
         )  # Bound on the norm of iterates
@@ -270,18 +274,18 @@ class SPDAP_Finite_Generator:
         return size
 
     def generate_sample_and_determine_incumbent(
-        self, running_dict: dict, criterion: float, rho: np.ndarray
+        self, running_dict: dict, criterion: float, residuum: np.ndarray
     ) -> tuple:
         incumbent_dict = {}
 
         # Generate new sample
         feature_space = self.feature_generator()
-        sample_features_raw = np.array([feature.value for feature in feature_space.phi])
+        sample_features_raw = np.array([feature.val for feature in feature_space.phi])
         sample_norms = np.linalg.norm(sample_features_raw, axis=1)
         sample_features = np.array(
             [feature / norm for feature, norm in zip(sample_features_raw, sample_norms)]
         )
-        sample_values = np.abs(np.matmul(sample_features, rho))
+        sample_vals = np.abs(np.matmul(sample_features, residuum))
         sample_expressions = np.array([feature.expr for feature in feature_space.phi])
 
         # Add sample to running dict
@@ -291,51 +295,51 @@ class SPDAP_Finite_Generator:
             running_dict["expressions"] = np.append(
                 running_dict["expressions"], sample_expressions
             )
-            running_dict["values"] = np.append(running_dict["values"], sample_values)
+            running_dict["vals"] = np.append(running_dict["vals"], sample_vals)
         else:
             running_dict["K_T"] = sample_features
             running_dict["norms"] = sample_norms
             running_dict["expressions"] = sample_expressions
-            running_dict["values"] = sample_values
+            running_dict["vals"] = sample_vals
 
         # Determine incumbent (best feature so far)
-        incumbent = np.argmax(sample_values)
-        max_value = sample_values[incumbent]
-        if max_value > criterion:
-            incumbent_dict["value"] = max_value
+        incumbent = np.argmax(sample_vals)
+        max_val = sample_vals[incumbent]
+        if max_val > criterion:
+            incumbent_dict["val"] = max_val
             incumbent_dict["feature"] = sample_features[incumbent]
             incumbent_dict["feature_norm"] = sample_norms[incumbent]
             incumbent_dict["expression"] = feature_space.phi[incumbent].expr
-            incumbent_dict["Phi_value"] = self.M * (max_value - self.alpha)
+            incumbent_dict["Phi_val"] = self.M * (max_val - self.alpha)
 
         return incumbent_dict, running_dict
 
     def find_x_tilde(
         self,
-        rho: np.ndarray,
+        residuum: np.ndarray,
         tol: float,
         probability_tolerance: float,
         running_dict: dict,
     ) -> tuple:
         # Check best existing feature
         if len(running_dict["expressions"]):
-            incumbent = np.argmax(running_dict["values"])
+            incumbent = np.argmax(running_dict["vals"])
             incumbent_dict = {
-                "value": running_dict["values"][incumbent],
+                "val": running_dict["vals"][incumbent],
                 "feature": running_dict["K_T"][incumbent],
                 "feature_norm": running_dict["norms"][incumbent],
                 "expression": running_dict["expressions"][incumbent],
-                "Phi_value": self.M * (running_dict["values"][incumbent] - self.alpha),
+                "Phi_val": self.M * (running_dict["vals"][incumbent] - self.alpha),
             }
         else:
-            incumbent_dict = {"value": -1}
+            incumbent_dict = {"val": -1}
 
         # Build test parameters
-        null_beta = self.alpha * (1 + tol) / np.linalg.norm(rho)
+        null_beta = self.alpha * (1 + tol) / np.linalg.norm(residuum)
         if null_beta >= 1:
             # The tolerance has been reached
             return incumbent_dict, running_dict
-        alternative_beta = self.alpha / np.linalg.norm(rho)
+        alternative_beta = self.alpha / np.linalg.norm(residuum)
         interval_probability = self.compute_probability(null_beta, alternative_beta)
         sample_size = self.compute_sample_size(
             interval_probability, probability_tolerance
@@ -343,28 +347,28 @@ class SPDAP_Finite_Generator:
         logging.info(f"Sample size for x_tilde: {sample_size}")
         while (
             len(running_dict["expressions"]) < sample_size
-            and incumbent_dict["value"] <= self.alpha
+            and incumbent_dict["val"] <= self.alpha
         ):
             incumbent_dict_tentative, running_dict = (
                 self.generate_sample_and_determine_incumbent(
-                    running_dict, alternative_beta, rho
+                    running_dict, alternative_beta, residuum
                 )
             )
             logging.info(
-                f"Generated sample so far: {len(running_dict['expressions'])} with best value {incumbent_dict['value']}"
+                f"Generated sample so far: {len(running_dict['expressions'])} with best val {incumbent_dict['val']}"
             )
             if len(incumbent_dict_tentative):
                 incumbent_dict = incumbent_dict_tentative
         return incumbent_dict, running_dict
 
     def find_x_k(
-        self, x_tilde_dict: dict, rho: np.ndarray, running_dict: dict
+        self, x_tilde_dict: dict, residuum: np.ndarray, running_dict: dict
     ) -> tuple:
         # Generate needed sample size
         incumbent_dict = x_tilde_dict
-        P_incumbent = incumbent_dict["value"]  # P_k(x_k)
-        interval_bound = 1 - incumbent_dict["Phi_value"] / (
-            2 * self.M * np.linalg.norm(rho)
+        P_incumbent = incumbent_dict["val"]  # P_k(x_k)
+        interval_bound = 1 - incumbent_dict["Phi_val"] / (
+            2 * self.M * np.linalg.norm(residuum)
         )
         interval_probability = self.compute_probability(1, interval_bound)
         probability_tolerance = 1 - (
@@ -377,19 +381,19 @@ class SPDAP_Finite_Generator:
         while len(running_dict["expressions"]) < target_sample_size:
             incumbent_dict_tentative, running_dict = (
                 self.generate_sample_and_determine_incumbent(
-                    running_dict, incumbent_dict["value"], rho
+                    running_dict, incumbent_dict["val"], residuum
                 )
             )
             logging.info(
-                f"Generated sample so far: {len(running_dict['expressions'])} with best value {incumbent_dict['value']}"
+                f"Generated sample so far: {len(running_dict['expressions'])} with best val {incumbent_dict['val']}"
             )
             if len(incumbent_dict_tentative):
                 incumbent_dict = incumbent_dict_tentative
 
             # Compute new needed sample size
-            P_incumbent = incumbent_dict["value"]  # P_k(x_k)
-            interval_bound = 1 - incumbent_dict["Phi_value"] / (
-                2 * self.M * np.linalg.norm(rho)
+            P_incumbent = incumbent_dict["val"]  # P_k(x_k)
+            interval_bound = 1 - incumbent_dict["Phi_val"] / (
+                2 * self.M * np.linalg.norm(residuum)
             )
             interval_probability = self.compute_probability(1, interval_bound)
             probability_tolerance = 1 - (
@@ -412,21 +416,21 @@ class SPDAP_Finite_Generator:
             "K_T": np.array([]),
             "norms": np.array([]),
             "expressions": np.array([]),
-            "values": np.array([]),
+            "vals": np.array([]),
         }
-        rho = self.rho(np.zeros((len(self.target), 1)), np.zeros(1))
+        residuum = self.residuum(np.zeros((len(self.target), 1)), np.zeros(1))
         k = 0
         while True:
             # Test optimality
             x_tilde_dict, running_dict = self.find_x_tilde(
-                rho, tol, 1 - confidence, running_dict
+                residuum, tol, 1 - confidence, running_dict
             )
-            if x_tilde_dict["value"] < self.alpha:
+            if x_tilde_dict["val"] < self.alpha:
                 # optimality reached
                 break
 
             # Update the iterate
-            x_dict, running_dict = self.find_x_k(x_tilde_dict, rho, running_dict)
+            x_dict, running_dict = self.find_x_k(x_tilde_dict, residuum, running_dict)
             eta_k = 8 / (k + 7)
             if x_dict["expression"] in active_dict["expressions"]:
                 index = np.where(active_dict["expressions"] == x_dict["expression"])[0][
@@ -434,7 +438,7 @@ class SPDAP_Finite_Generator:
                 ]
                 v = (
                     self.M
-                    * np.sign(np.dot(rho, x_dict["feature"]))
+                    * np.sign(np.dot(residuum, x_dict["feature"]))
                     * np.eye(1, len(u), index)[0]
                 )
             else:
@@ -453,7 +457,7 @@ class SPDAP_Finite_Generator:
                 u = np.append(u, np.array([0]))
                 v = (
                     self.M
-                    * np.sign(np.dot(rho, x_dict["feature"]))
+                    * np.sign(np.dot(residuum, x_dict["feature"]))
                     * np.eye(1, len(u), len(u) - 1)[0]
                 )
             u = (1 - eta_k) * u + eta_k * v
@@ -468,12 +472,12 @@ class SPDAP_Finite_Generator:
             active_dict["K_T"] = active_dict["K_T"][u_to_keep]
             active_dict["norms"] = active_dict["norms"][u_to_keep]
             active_dict["expressions"] = active_dict["expressions"][u_to_keep]
-            rho = self.rho(active_dict["K_T"].T, u)
-            running_dict["values"] = np.abs(np.matmul(running_dict["K_T"], rho))
+            residuum = self.residuum(active_dict["K_T"].T, u)
+            running_dict["vals"] = np.abs(np.matmul(running_dict["K_T"], residuum))
 
             k += 1
             logging.info(
-                f"{k}: Phi_gap {x_dict['Phi_value']/self.M:.3E}, alternative_beta: {self.alpha / np.linalg.norm(rho)}, support {active_dict['expressions']}"
+                f"{k}: Phi_gap {x_dict['Phi_val']/self.M:.3E}, alternative_beta: {self.alpha / np.linalg.norm(residuum)}, support {active_dict['expressions']}"
             )
         logging.info(
             f"SGCG converged in {k} iterations to tolerance {tol:.3E} with confidence {confidence} and final sparsity of {len(u)}"
@@ -486,41 +490,41 @@ class SPDAP_Finite_Generator:
         return {"u": u, "support": len(u), "expressions": active_dict["expressions"]}
 
 
-if __name__ == "__main__":
-    ops = [
-        "add",
-        "sub",
-        "abs_diff",
-        "mult",
-        "div",
-        "inv",
-        "abs",
-        "exp",
-        "log",
-        "sin",
-        "cos",
-        "sq",
-        "cb",
-        "six_pow",
-        "sqrt",
-        "cbrt",
-        "neg_exp",
-    ]
-    feature_inputs = import_dataframe.create_inputs(
-        df="data/thermal_conductivity_data.csv",
-        max_rung=3,
-        max_param_depth=0,
-        prop_key="log kappa_L",
-        calc_type="regression",
-        n_sis_select=10,
-        allowed_ops=ops,
-        n_rung_generate=0,
-        n_rung_store=-1,
-        allowed_param_ops=[],
-        global_param_opt=False,
-        reparam_residual=False,
-    )
-    feature_generator = lambda: FeatureSpace(feature_inputs)
-    target = pd.read_csv("data/thermal_conductivity_data.csv")["log kappa_L"].to_numpy()
-    exp = SPDAP_Finite_Generator(0.1, target, feature_generator)
-    exp.solve_exact(tol=0.001, confidence=0.999)
+# if __name__ == "__main__":
+#     ops = [
+#         "add",
+#         "sub",
+#         "abs_diff",
+#         "mult",
+#         "div",
+#         "inv",
+#         "abs",
+#         "exp",
+#         "log",
+#         "sin",
+#         "cos",
+#         "sq",
+#         "cb",
+#         "six_pow",
+#         "sqrt",
+#         "cbrt",
+#         "neg_exp",
+#     ]
+#     feature_inputs = import_dataframe.create_inputs(
+#         df="data/thermal_conductivity_data.csv",
+#         max_rung=3,
+#         max_param_depth=0,
+#         prop_key="log kappa_L",
+#         calc_type="regression",
+#         n_sis_select=10,
+#         allowed_ops=ops,
+#         n_rung_generate=0,
+#         n_rung_store=-1,
+#         allowed_param_ops=[],
+#         global_param_opt=False,
+#         reparam_residual=False,
+#     )
+#     feature_generator = lambda: FeatureSpace(feature_inputs)
+#     target = pd.read_csv("data/thermal_conductivity_data.csv")["log kappa_L"].to_numpy()
+#     exp = SPDAP_Finite_Generator(0.1, target, feature_generator)
+#     exp.solve_exact(tol=0.001, confidence=0.999)

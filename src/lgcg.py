@@ -137,13 +137,23 @@ class LGCG:
             active_points = lsi_set[active_indices]
             new_points = np.zeros(active_points.shape)
             active_gradients = gradients[active_indices]
-            hessians = hess_P(active_points)
+            hessians = (
+                active_gradients
+                if self.projection == "sphere"
+                else hess_P(active_points)
+            )
 
             for i, (point, gradient, hessian) in enumerate(
                 zip(active_points, active_gradients, hessians)
             ):
-                d = np.linalg.solve(hessian, -gradient)  # Newton step
-                new_points[i] = point + d
+                try:
+                    d = np.linalg.solve(hessian, -gradient)  # Newton step
+                    if self.projection == "sphere":
+                        projection = np.eye(len(point)) - np.outer(point, point)
+                        d = projection @ d
+                    new_points[i] = point + d
+                except np.linalg.LinAlgError:
+                    new_points[i] = point + 0.1 * gradient
             projected_new_points = self.project_into_domain(new_points).copy()
             lsi_set[active_indices] = projected_new_points
 
@@ -189,12 +199,18 @@ class LGCG:
         point_steps = 0
         while point_steps < self.stop_search:
             gradients = grad_P(lsi_set)
-            hessians = hess_P(lsi_set)
+            hessians = gradients if self.projection == "sphere" else hess_P(lsi_set)
             for i, (point, gradient, hessian) in enumerate(
                 zip(lsi_set, gradients, hessians)
             ):
-                d = np.linalg.solve(hessian, -gradient)  # Newton step
-                lsi_set[i] = point + d
+                try:
+                    d = np.linalg.solve(hessian, -gradient)  # Newton step
+                    if self.projection == "sphere":
+                        projection = np.eye(len(point)) - np.outer(point, point)
+                        d = projection @ d
+                    lsi_set[i] = point + d
+                except np.linalg.LinAlgError:
+                    lsi_set[i] = point + 0.1 * gradient
             lsi_set = self.project_into_domain(lsi_set).copy()
             point_steps += 1
 
@@ -207,7 +223,7 @@ class LGCG:
 
     def get_grid(self):
         if self.projection == "sphere":
-            dimensions = self.Omega.shape[0] + 1
+            dimensions = self.Omega.shape[0]
             sample_raw = np.random.multivariate_normal(
                 mean=np.zeros(dimensions),
                 cov=np.eye(dimensions),
@@ -242,8 +258,9 @@ class LGCG:
         grid = self.get_grid()
         grid_vals = p_norm(grid)
         max_ind = np.argmax(grid_vals)
-        max_val = grid_vals[max_ind]
-        phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
+        best_val = grid_vals[max_ind]
+        best_point = grid[max_ind]
+        phi_val = np.max(self.M * (best_val - self.alpha), 0) + q_u
         if phi_val >= self.M * epsilon:
             return grid[max_ind], True  # Found a desired point
         processing_array = np.array(
@@ -263,29 +280,32 @@ class LGCG:
                 batch_points = grid[batch_indices]
                 new_points = np.zeros(batch_points.shape)
                 gradients = grad_P(batch_points)
-                gradients_norms = np.linalg.norm(gradients, axis=1)
                 hessians = hess_P(batch_points)
-                for i, (ind, point, gradient, grad_norm, hessian) in enumerate(
+                for i, (point, gradient, hessian) in enumerate(
                     zip(
-                        batch_indices,
                         batch_points,
                         gradients,
-                        gradients_norms,
                         hessians,
                     )
                 ):
-                    # if grad_norm < self.machine_precision:
-                    #     processing_array[ind] = False
-                    #     continue
-                    d = np.linalg.solve(hessian, -gradient)  # Newton step
-                    new_points[i] = point + d
+                    try:
+                        d = np.linalg.solve(hessian, -gradient)  # Newton step
+                        if self.projection == "sphere":
+                            projection = np.eye(len(point)) - np.outer(point, point)
+                            d = projection @ d
+                        new_points[i] = point + d
+                    except np.linalg.LinAlgError:
+                        new_points[i] = point + 0.1 * gradient
                 projected_new_points = self.project_into_domain(new_points).copy()
                 p_vals = p_norm(projected_new_points)
-                max_ind = np.argmax(grid_vals)
-                max_val = grid_vals[max_ind]
-                phi_val = np.max(self.M * (max_val - self.alpha), 0) + q_u
-                if phi_val >= self.M * epsilon:
-                    return projected_new_points[max_ind], True  # Found a desired point
+                max_ind = np.argmax(p_vals)
+                max_val = p_vals[max_ind]
+                if max_val > best_val:
+                    best_val = max_val
+                    best_point = projected_new_points[max_ind]
+                    phi_val = np.max(self.M * (best_val - self.alpha), 0) + q_u
+                    if phi_val >= self.M * epsilon:
+                        return best_point, True  # Found a desired point
                 grid[batch_indices] = projected_new_points
                 grid_vals[batch_indices] = p_vals
 
@@ -297,9 +317,8 @@ class LGCG:
 
             point_steps += 1
 
-        ind = np.argmax(grid_vals)
         return (
-            grid[ind],
+            best_point,
             False,
         )  # Found the global maximum, but it does not satisfy the condition
 
@@ -741,12 +760,16 @@ class LGCG:
         tol: float,
         lgcg_frequency: int = 5,
         beta: float = 1e-5,
-        damped=True,
+        damped: bool = False,
         damping_root: float = 1,
+        u_0: Measure = Measure(),
+        Psi_0: float = 1,
     ) -> tuple:
-        u_minus = Measure()
+        u_minus = u_0 * 1
         epsilon = 0.5 * self.j(u_minus) / self.M
-        Psi = self.gamma * self.sigma / (16 * self.norm_K_star**2 * self.L**2)
+        Psi = min(
+            Psi_0, self.gamma * self.sigma / (16 * self.norm_K_star**2 * self.L**2)
+        )
         k = 1
         initial_time = time.time()
         times = [time.time() - initial_time]
