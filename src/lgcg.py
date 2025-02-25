@@ -59,7 +59,9 @@ class LGCG:
         self.j = lambda u: self.f(u) + self.g(u.coefficients)
         self.j_tilde = lambda pos, coef: self.f(Measure(pos, coef)) + self.g(coef)
         self.u_0 = Measure()
-        self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
+        self.M = min(
+            self.j(self.u_0) / self.alpha, 100
+        )  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.R = R
         self.projection = projection
@@ -695,13 +697,23 @@ class LGCG:
         else:
             nu = 1
         try:
-            update_direction = np.linalg.solve(hess_j_z, grad_j_z)
+            update_direction = np.linalg.solve(hess_j_z, -grad_j_z)
         except np.linalg.LinAlgError:
             update_direction = np.zeros_like(grad_j_z)
+        if self.projection == "sphere":
+            # Project the newton solution onto tangent space
+            projection = np.eye(hess_j_z.shape[0])
+            for i, point in enumerate(points):
+                projection_part = np.eye(len(point)) - np.outer(point, point)
+                projection[
+                    i * len(point) : (i + 1) * len(point),
+                    i * len(point) : (i + 1) * len(point),
+                ] = projection_part
+            update_direction = projection @ update_direction
         # Transform vector into tuples
-        coefs -= nu * update_direction[-len(coefs) :]
+        coefs += nu * update_direction[-len(coefs) :]
         for i, point in enumerate(points):
-            new_point = point - (
+            new_point = point + (
                 nu
                 * update_direction[
                     i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
