@@ -37,6 +37,8 @@ class LGCG:
         L_H: float,
         R: float,
         projection: str = "box",  # box or sphere
+        M: int = 1e6,
+        random_grid_size: int = int(1e4),
     ) -> None:
         self.target = target
         self.kappa = kappa
@@ -59,9 +61,7 @@ class LGCG:
         self.j = lambda u: self.f(u) + self.g(u.coefficients)
         self.j_tilde = lambda pos, coef: self.f(Measure(pos, coef)) + self.g(coef)
         self.u_0 = Measure()
-        self.M = min(
-            self.j(self.u_0) / self.alpha, 100
-        )  # Bound on the norm of iterates
+        self.M = min(M, self.j(self.u_0) / self.alpha)  # Bound on the norm of iterates
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.R = R
         self.projection = projection
@@ -73,6 +73,7 @@ class LGCG:
         self.machine_precision = 1e-12
         self.stop_search = 5
         self.batching_constant = 2e8
+        self.random_grid_size = random_grid_size
 
     def explicit_Phi(self, p: Callable, u: Measure, v: Measure) -> float:
         # <p(u),v-u>+g(u)-g(v)
@@ -229,7 +230,7 @@ class LGCG:
             sample_raw = np.random.multivariate_normal(
                 mean=np.zeros(dimensions),
                 cov=np.eye(dimensions),
-                size=10000,
+                size=self.random_grid_size,
             )
             sample_norms = np.linalg.norm(sample_raw, axis=1)
             sample = np.divide(sample_raw, sample_norms.reshape(-1, 1))
@@ -502,7 +503,7 @@ class LGCG:
             # Update running metrics
             steps.append("normal")
             logging.info(
-                f"{k}: {choice}, Phi_k: {Phi_k}, epsilon: {epsilon}, support: {u.support}, coefs: {u.coefficients}"
+                f"{k}: {choice}, Phi_k: {Phi_k:.3E}, epsilon: {epsilon:.3E}, support: {u.support}, coefs: {u.coefficients}"
             )
             logging.info("==============================================")
             k += 1
@@ -604,7 +605,7 @@ class LGCG:
             # Update running metrics
             steps.append("normal")
             logging.info(
-                f"{k}: {choice}, Phi_k: {Phi_k}, support: {u.support}, coefs: {u.coefficients}"
+                f"{k}: {choice}, Phi_k: {Phi_k:.3E}, support: {u.support}, coefs: {u.coefficients}"
             )
             logging.info("==============================================")
             k += 1

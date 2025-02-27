@@ -32,6 +32,8 @@ class SPDAP:
         theta: float,
         sigma: float,
         mesh_resolution: int = 100,
+        M: int = 1e6,
+        max_chains: int = 100,
     ) -> None:
         self.target = target
         self.kappa = kappa
@@ -52,12 +54,13 @@ class SPDAP:
         self.u_0 = Measure()
         self.j = lambda u: self.f(u) + self.g(u.coefficients)
         self.residuum = lambda u: u.duality_pairing(self.kappa) - self.target
-        self.M = min(self.j(self.u_0) / self.alpha, 10)  # Bound on the norm of iterates
+        self.M = min(M, self.j(self.u_0) / self.alpha)  # Bound on the norm of iterates
         self.c = self.norm_K_star * self.L / np.sqrt(self.gamma)
         self.C = 4 * self.L * self.M**2 * self.norm_K_star**2
         self.machine_precision = 1e-12
         self.mesh_resolution = mesh_resolution
         self.batching_constant = 2e8
+        self.max_chains = max_chains
 
     def get_sample_size(
         self, confidence: float, mesh: float, sample_region: str
@@ -252,11 +255,14 @@ class SPDAP:
                 x[:, i] = np.clip(column, bounds[0], bounds[1])
             return x
 
-    def determine_step_size_metropolis(
-        self, domain_dimension: int, mesh: float
+    def determine_step_size_sampling(
+        self, domain_dimension: int, mesh: float, routine: str
     ) -> float:
         # Determine variance needed for sampled points to be within the mesh at given probability
-        probability_interval = [0.99, 0.999]
+        if routine == "mcmc":
+            probability_interval = [0.99, 0.999]
+        else:
+            probability_interval = [0.79, 0.799]
         incumbent_variance = (mesh**2) / domain_dimension  # initial value
         variance_upper = incumbent_variance
         variance_lower = 2 * incumbent_variance
@@ -313,7 +319,7 @@ class SPDAP:
             if all(distances > min_distance):
                 chains_xs = np.append(chains_xs, [x], axis=0)
                 chains_vals = np.append(chains_vals, val)
-            if len(chains_vals) >= 100:
+            if len(chains_vals) >= self.max_chains:
                 break
         dist_time = time.time() - now_dist
 
@@ -333,7 +339,7 @@ class SPDAP:
         sample_region: str,
         mesh_reduction_factor: float = 20,
     ) -> tuple:
-        N = 90  # sample size 99% confidence
+        N = 100  # sample size 99% confidence
         if sample_region == "sphere":
             domain = np.array([[0, 1] for _ in range(self.Omega.shape[0] + 1)])
         else:
@@ -379,7 +385,7 @@ class SPDAP:
             active_vals = chains_vals.copy()
             separation_time += time.time() - sep_now
             step_now = time.time()
-            step_size = self.determine_step_size_metropolis(domain.shape[0], mesh)
+            step_size = self.determine_step_size_sampling(domain.shape[0], mesh, "mcmc")
             mesh = mesh_reduction * mesh
             step_time += time.time() - step_now
             sample_now = time.time()
@@ -415,7 +421,7 @@ class SPDAP:
                 tentative_best_val = x_new_vals[best_index]
                 if tentative_best_val > best_val:
                     best_val = tentative_best_val
-                    best_x = chains_xs[best_index]
+                    best_x = x_news[best_index]
 
                 # Decide if new points are to be accepted
                 ratios = np.divide(x_new_vals, chains_vals)
@@ -433,6 +439,94 @@ class SPDAP:
             phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
             logging.info(
                 f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}, separation: {separation_time:.3E}"  # , step: {step_time:.3E}, sample: {sample_time:.3E}, projection: {projection_time:.3E}, rest: {rest_time:.3E}"
+            )
+        logging.info(f"Sampling comlete.")
+        return best_x, False, phi_ux
+
+    def sample_adaptive(
+        self,
+        u: Measure,
+        residuum_u: np.ndarray,
+        q_u: float,
+        tol: float,
+        lipschitz: float,
+        sample_region: str,
+        mesh_reduction_factor: float = 20,
+    ) -> tuple:
+        N = 250  # sample size 99% confidence
+        if sample_region == "sphere":
+            domain = np.array([[0, 1] for _ in range(self.Omega.shape[0] + 1)])
+        else:
+            domain = self.Y if sample_region == "Y" else self.Omega
+        mesh_reduction = 1 / (mesh_reduction_factor ** (1 / domain.shape[0]))
+        mesh = max([bound[1] - bound[0] for bound in domain])
+
+        if len(u.support):
+            active_xs = u.support
+        else:
+            if sample_region == "sphere":
+                active_xs = self.sample_sphere(1)
+            else:
+                active_xs = self.sample_domain(1, domain)
+        active_features = self.kappa(active_xs)
+        active_vals = np.abs(active_features @ residuum_u)
+        best_index = np.argmax(active_vals)
+        best_val = active_vals[best_index]
+        best_x = active_xs[best_index]
+
+        # distances = sp.spatial.distance_matrix(active_xs, active_xs).flatten()
+        # distances[distances == 0] = max_mesh
+        # mesh = max(np.min(distances), self.R)
+
+        phi_ux = 0  # we want to sample at least once
+        sampled = False
+        while phi_ux < 3 * self.M * lipschitz * mesh:
+            now = time.time()
+            if self.M * lipschitz * mesh < 0.25 * tol and sampled:
+                logging.info(f"Optimality reached with Phi bound {phi_ux:.3E}")
+                return best_x, True, phi_ux
+            chains_xs, chains_vals = self.separate_points(
+                active_xs, active_vals, mesh, best_val, lipschitz
+            )
+            active_xs = chains_xs.copy()
+            active_vals = chains_vals.copy()
+            step_size = self.determine_step_size_sampling(
+                domain.shape[0], mesh, "adaptive"
+            )
+            mesh = mesh_reduction * mesh
+
+            # New points
+            sample_updates = np.random.multivariate_normal(
+                mean=np.zeros(domain.shape[0]),
+                cov=step_size * np.eye(domain.shape[0]),
+                size=N * len(chains_vals),
+            )
+            starting_points = np.repeat(chains_xs, [N] * len(chains_xs), axis=0)
+            x_news_raw = starting_points + sample_updates  # new trial points
+            x_news = self.project_into_domain(x_news_raw, sample_region)
+
+            # Compute the P values of trial points
+            features = self.kappa(x_news)
+            x_new_vals = np.abs(features @ residuum_u)
+
+            # Update the best value
+            best_index = np.argmax(x_new_vals)
+            tentative_best_val = x_new_vals[best_index]
+            if tentative_best_val > best_val:
+                best_val = tentative_best_val
+                best_x = x_news[best_index]
+
+            # Choose promising new points
+            promising_indices = x_new_vals > best_val - lipschitz * mesh
+
+            # Add accepted new points to active tuples
+            active_xs = np.append(active_xs, x_news[promising_indices], axis=0)
+            active_vals = np.append(active_vals, x_new_vals[promising_indices])
+
+            sampled = True
+            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+            logging.info(
+                f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, time: {time.time() - now:.3E}"
             )
         logging.info(f"Sampling comlete.")
         return best_x, False, phi_ux
@@ -536,7 +630,6 @@ class SPDAP:
             if len(u_plus.coefficients):
                 # Low-dimensional step
                 u = self.low_dimensional_step(u_plus, Psi)
-
                 p_u = self.p(u)
                 q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
                 residuum_u = self.residuum(u)
@@ -561,6 +654,10 @@ class SPDAP:
                 )
             elif sampling == "mcmc":
                 x_k, stop, phi_bound = self.sample_x_k_mcmc(
+                    u, residuum_u, q_u, tol, lipschitz, sample_region
+                )
+            elif sampling == "adaptive":
+                x_k, stop, phi_bound = self.sample_adaptive(
                     u, residuum_u, q_u, tol, lipschitz, sample_region
                 )
 
