@@ -400,7 +400,7 @@ class LGCG:
             self.gamma * self.sigma**2 / (16 * self.norm_K_star**2 * self.L**2),
             Psi_0,
         )
-        Phi_k = 1
+        Phi_k = 1e8
         choice = "N/A"
         global_valid = False
         k = 1
@@ -523,7 +523,7 @@ class LGCG:
             self.gamma * self.sigma**2 / (16 * self.norm_K_star**2 * self.L**2),
             Psi_0,
         )
-        Phi_k = 1
+        Phi_k = 1e8
         choice = "N/A"
         k = 1
         s = 1
@@ -611,9 +611,9 @@ class LGCG:
             k += 1
         return u, Phi_ks, times, supports, objective_values
 
-    def pdap(self, tol: float) -> tuple:
+    def pdap(self, tol: float, u_0: Measure = Measure()) -> tuple:
         k = 1
-        u = Measure()
+        u = u_0 * 1
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         x, global_valid = self.global_search(u, 1000)
