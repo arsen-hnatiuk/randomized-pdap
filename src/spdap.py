@@ -178,7 +178,7 @@ class SPDAP:
                 jump_size = np.array([max(mesh, (best_val - P_val) / lipschitz)])
                 x += jump_size
             built_grid = True
-            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+            phi_ux = self.M * max((best_val - self.alpha), 0) + q_u
         logging.info(
             f"Construction step complete. Optimal value: {best_val:.3E}, mesh size: {mesh:.3E}, evaluated points: {point_counter}"
         )
@@ -232,7 +232,7 @@ class SPDAP:
                     else:
                         best_x = sample[max_ind].copy()
                     best_val = max_val
-                    phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+                    phi_ux = self.M * max((best_val - self.alpha), 0) + q_u
                 del sample
                 del features
                 del P_vals
@@ -436,7 +436,7 @@ class SPDAP:
                 active_vals = np.append(active_vals, chains_vals[accepted_indices])
                 rest_time += time.time() - rest_now
             sampled = True
-            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+            phi_ux = self.M * max((best_val - self.alpha), 0) + q_u
             logging.info(
                 f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, time: {time.time() - now:.3E}, featurization: {featurization_time:.3E}, separation: {separation_time:.3E}"  # , step: {step_time:.3E}, sample: {sample_time:.3E}, projection: {projection_time:.3E}, rest: {rest_time:.3E}"
             )
@@ -524,7 +524,7 @@ class SPDAP:
             active_vals = np.append(active_vals, x_new_vals[promising_indices])
 
             sampled = True
-            phi_ux = np.maximum(self.M * (best_val - self.alpha), 0) + q_u
+            phi_ux = self.M * max((best_val - self.alpha), 0) + q_u
             logging.info(
                 f"Sample step complete. {len(chains_vals)} chains, mesh: {mesh:.3E}, time: {time.time() - now:.3E}"
             )
@@ -674,7 +674,7 @@ class SPDAP:
                 max_P_A = np.max(np.abs(p_u(u.support)))
             else:
                 max_P_A = 0
-            Phi_A = max(np.max(self.M * (max_P_A - self.alpha), 0) + q_u, 0)
+            Phi_A = max(self.M * max((max_P_A - self.alpha), 0) + q_u, 0)
             condition_lhs = 4 * max(
                 self.M * self.c * np.sqrt(Phi_A) + Phi_A,
                 2 * self.M * self.c * np.sqrt(Phi_A) - Phi_A,

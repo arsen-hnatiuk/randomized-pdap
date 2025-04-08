@@ -75,14 +75,6 @@ class LGCG:
         self.batching_constant = 2e8
         self.random_grid_size = random_grid_size
 
-    def explicit_Phi(self, p: Callable, u: Measure, v: Measure) -> float:
-        # <p(u),v-u>+g(u)-g(v)
-        return (
-            (v + (u * -1)).duality_pairing(p)
-            + self.g(u.coefficients)
-            - self.g(v.coefficients)
-        )
-
     def project_into_domain(self, x: np.ndarray) -> np.ndarray:
         # Project an array into domain, parallelized
         if self.projection == "sphere":
