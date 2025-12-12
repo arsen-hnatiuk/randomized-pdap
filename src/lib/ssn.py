@@ -1,9 +1,8 @@
-# An implementation of the semismooth Newton method following https://epubs.siam.org/doi/epdf/10.1137/120892167
-# And Section 3 of https://mediatum.ub.tum.de/doc/1241413/1241413.pdf
+# An implementation of the semismooth Newton method following Section 3 of https://mediatum.ub.tum.de/doc/1241413/1241413.pdf
 
 import numpy as np
 import logging
-from lib.default_values import *
+from typing import Callable
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -17,67 +16,48 @@ class SSN:
         alpha: float,
         target: np.ndarray,
         M: float,
-        minimum_iterations: int = 0,
+        g: Callable,
+        f: Callable,
+        grad_f: Callable,
+        hess_f: Callable,
+        maximum_iterations: int = 1000,
     ) -> None:
         self.K = K
         if all(self.K.shape):
             self.machine_precision = 1e-12
             self.target = target
             self.alpha = alpha
-            self.g = get_default_g(self.alpha)
-            self.f = get_default_f(self.K, self.target)
-            self.p = get_default_p(self.K, self.target)  # -f'
-            self.hessian = get_default_hessian(self.K)
-            self.j = lambda u: self.f(u) + self.g(u)
+            self.g = g
+            self.f = f
+            self.grad_f = grad_f
+            self.hess_f = hess_f
+            self.p = lambda u: -np.array(self.K.T @ self.grad_f(self.K @ u))  # -f'
+            self.hessian = lambda u: np.array(
+                self.K.T @ self.hess_f(self.K @ u) @ self.K
+            )
+            self.j = lambda u: float(self.f(self.K @ u) + self.g(u))
             self.M = M
-            self.minimum_iterations = minimum_iterations
+            self.maximum_iterations = maximum_iterations
 
     def Psi(self, u: np.ndarray) -> np.ndarray:
         # sup_v <p(u),v-u>+g(u)-g(v)
+        u = u.copy()
         p = self.p(u)
         constant_part = -np.matmul(p, u) + self.g(u)
         variable_part = max(0, self.M * (np.max(np.absolute(p)) - self.alpha))
         return constant_part + variable_part
 
-    def prox(self, q: np.ndarray, alpha: float) -> np.ndarray:
+    def prox(self, q: np.ndarray) -> np.ndarray:
+        q = q.copy()
         to_return = np.zeros(q.shape)
         for i, val in enumerate(q):
-            if np.abs(val) > alpha:
-                to_return[i] = val - alpha * np.sign(val)
+            if np.abs(val) > self.alpha:
+                to_return[i] = val - self.alpha * np.sign(val)
         return to_return
 
-    def grad_prox(self, q: np.ndarray, alpha: float) -> np.ndarray:
-        return np.diag(np.where(np.abs(q) > alpha, 1, 0))
-
-    def rebalance(self, tol: float, current_u: np.ndarray) -> np.ndarray:
-        # Algorithm makes no progress, probably singular hessian
-        # Remove columns to assure better stability
-        logging.debug("Rebalancing columns")
-        size = self.K.shape[1]
-        K_candidate = self.K.copy()
-        value_candidate = min(np.linalg.eigvals(K_candidate.T @ K_candidate))
-        index_candidate = -1
-        for i in range(size):
-            indices = [j for j in range(size) if j != i]
-            new_K = self.K.T[indices].T
-            value = min(np.linalg.eigvals(new_K.T @ new_K))
-            if value > value_candidate:
-                K_candidate = new_K
-                value_candidate = value
-                index_candidate = i
-        if index_candidate == -1:
-            logging.warning("SSN failed to converge")
-            return
-        new_ssn = SSN(K_candidate, self.alpha, self.target, self.M)
-        new_solution = new_ssn.solve(
-            tol, current_u[[j for j in range(size) if j != index_candidate]]
-        )
-        new_solution_left = new_solution[:index_candidate]
-        new_solution_right = new_solution[index_candidate:]
-        adjusted_solution = (
-            new_solution_left.tolist() + [0] + new_solution_right.tolist()
-        )
-        return np.array(adjusted_solution)
+    def grad_prox(self, q: np.ndarray) -> np.ndarray:
+        q = q.copy()
+        return np.diag(np.where(np.abs(q) > self.alpha, 1, 0))
 
     def solve(self, tol: float, u_0: np.ndarray) -> np.ndarray:
         # Semismooth Newton method (globalized via line search)
@@ -87,40 +67,51 @@ class SSN:
         theta = tol  # Set initial value for the step length parameter
         Id = np.identity(len(u_0))
         initial_j = self.j(u_0)
-        q = u_0 + self.p(u_0)
-        prox_q = self.prox(q, self.alpha)  # The actual iterate
+        q = u_0  # + self.p(u_0)
+        prox_q = self.prox(q)  # The actual iterate
+        psi_val = min(self.Psi(prox_q), self.Psi(q))
         k = 0
-        while k - 1 < self.minimum_iterations:
-            while self.Psi(prox_q) > tol or self.j(prox_q) > initial_j:
-                right_hand = q - prox_q - self.p(prox_q)
-                left_hand = Id + (self.hessian - Id) @ self.grad_prox(q, self.alpha)
-                theta = theta / 10
-                direction = np.linalg.solve(left_hand + theta * Id, right_hand)
-                qnew = q - direction
-                prox_qnew = self.prox(qnew, self.alpha)
-
-                # Backtracking line search
-                qdiff = self.j(prox_qnew) - self.j(prox_q)
-                while qdiff >= tol:
-                    theta = 2 * theta
-                    direction = np.linalg.solve(left_hand + theta * Id, right_hand)
-                    qnew = q - direction
-                    prox_qnew = self.prox(qnew, self.alpha)
-                    qdiff = self.j(prox_qnew) - self.j(prox_q)
-
-                q = qnew
-                prox_q = prox_qnew
-                k += 1
-                if k > 1000:
+        while psi_val > tol:
+            if k > self.maximum_iterations:
+                logging.info(
+                    f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: MAX ITERATIONS REACHED, {psi_val:.3E} achieved"
+                )
+                if self.j(prox_q) <= initial_j:
                     return prox_q
-                    # return self.rebalance(tol, prox_q)
-            tol = max(tol / 2, self.machine_precision)
+                else:
+                    return u_0
+            right_hand = q - prox_q - self.p(prox_q)
+            left_hand = Id + (self.hessian(prox_q) - Id) @ self.grad_prox(q)
+            theta = theta / 10
+            qdiff = tol + 1
+            while qdiff >= tol:
+                theta = 2 * theta
+                try:
+                    direction = np.linalg.solve(left_hand + theta * Id, right_hand)
+                except np.linalg.LinAlgError:
+                    logging.info(
+                        f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: LINEAR SYSTEM NOT SOLVABLE, {psi_val:.3E} achieved"
+                    )
+                    if self.j(prox_q) <= initial_j:
+                        return prox_q
+                    else:
+                        return u_0
+                qnew = q - direction
+                prox_qnew = self.prox(qnew)
+                qdiff = self.j(prox_qnew) - self.j(prox_q)
+            q = qnew
+            prox_q = prox_qnew
+            self.M = float(min(self.M, self.j(prox_q) / self.alpha))
+            psi_val = self.Psi(prox_q)
             k += 1
 
-        logging.debug(
-            f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
-        )
-        return prox_q
+        # logging.info(
+        #     f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
+        # )
+        if self.j(prox_q) <= initial_j:
+            return prox_q
+        else:
+            return u_0
 
 
 # if __name__ == "__main__":
