@@ -23,14 +23,11 @@ class GlobalSearch:
         Omega: np.ndarray,
         M: float,
         global_search_resolution: int,
-        # dual_variable_goodness: float,
         alpha: float,
         len_target: int,
         grad_p: Callable,
         hess_p: Callable,
         mode: str = "stochastic",
-        # max_found_points: int = 100,
-        # max_newton_points: int = int(1e3),
         newton_tolerance: float = 5e-2,
         sampling_probability: float = 0.99,
         sample_size=1000,
@@ -40,22 +37,17 @@ class GlobalSearch:
         self.global_search_resolution = global_search_resolution
         self.batching_constant = 2e8
         self.len_target = len_target
-        # self.dual_variable_goodness = dual_variable_goodness
         self.alpha = alpha
         self.grad_p = grad_p
         self.hess_p = hess_p
-        # self.mode = mode
-        # self.max_found_points = max_found_points
-        # self.max_newton_points = int(max_newton_points)
         self.newton_tolerance = newton_tolerance
         self.sampling_probabilty = sampling_probability
         self.sample_size = sample_size
+        self.stop_search = 5
         if mode == "deterministic":
             self.get_grid = self.deterministic_grid
-            self.stop_search = 5
         elif mode == "stochastic":
             self.get_grid = self.stochastic_grid
-            self.stop_search = 3
 
     def project_into_domain(
         self, x: np.ndarray, variance_dimension: int = -1
@@ -404,48 +396,12 @@ class GlobalSearch:
 
         return success, grid, grid_vals, best_point, best_val
 
-    # def post_process_global_search(
-    #     self,
-    #     success: bool,
-    #     grid: np.ndarray,
-    #     grid_vals: np.ndarray,
-    #     best_point: np.ndarray,
-    #     best_val: float,
-    #     radius: float,
-    # ) -> tuple:
-    #     valid_indices = np.where(
-    #         np.logical_and(
-    #             grid_vals >= self.alpha,
-    #             grid_vals
-    #             > self.alpha + (best_val - self.alpha) * self.dual_variable_goodness,
-    #         )
-    #     )[0]
-    #     valid_grid = grid[valid_indices]
-    #     valid_grid_vals = grid_vals[valid_indices]
-    #     order_indices = np.argsort(valid_grid_vals)[::-1]
-    #     order_grid = valid_grid[order_indices][: self.max_found_points]
-
-    #     if not len(order_grid):
-    #         found_points = np.array([best_point])
-    #     else:
-    #         found_points = np.array([order_grid[0]])
-    #     for point in order_grid[1:]:
-    #         local_distances = np.linalg.norm(found_points - point, axis=1)
-    #         if np.all(local_distances > 2 * radius):
-    #             found_points = np.vstack((found_points, point))
-    #     return (
-    #         best_val,
-    #         found_points,
-    #         success,
-    #     )
-
     def solve(
         self,
         u: Measure,
         epsilon: float,
         q_u: float,
         p_u: Callable,
-        # radius: float,
         temperature: float = 1.0,
     ) -> tuple:
         p_norm = lambda x: np.abs(np.array(np.nan_to_num(p_u(x))))
@@ -472,25 +428,15 @@ class GlobalSearch:
             )
             if success:
                 return best_val, best_point, success
-                # return self.post_process_global_search(
-                #     success, grid, grid_vals, best_point, best_val, radius
-                # )
 
         success, grid, grid_vals, best_point, best_val = self.get_grid(
             u, p_norm, grad_p, q_u, epsilon, temperature
         )
         if success:
             return best_val, best_point, success
-            # return self.post_process_global_search(
-            #     success, grid, grid_vals, best_point, best_val, radius
-            # )
 
         # Optimize the grid with Newton steps
         success, grid, grid_vals, best_point, best_val = self.newton_steps(
             p_norm, grad_p, hess_p, grid, grid_vals, epsilon, best_point, best_val, q_u
         )
         return best_val, best_point, success
-
-        # return self.post_process_global_search(
-        #     success, grid, grid_vals, best_point, best_val, radius
-        # )
