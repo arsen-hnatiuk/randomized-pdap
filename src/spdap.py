@@ -3,6 +3,7 @@ import logging
 import time
 from typing import Callable
 from lib.ssn import SSN
+from lib.ssn_rkhs import SSN_RKHS
 from lib.measure import Measure
 from lib.global_search import GlobalSearch
 
@@ -18,12 +19,8 @@ class SPDAP:
         self,
         alpha: float,
         Omega: np.ndarray,
-        target: np.ndarray,
-        kernel: Callable,
+        j: Callable,
         g: Callable,
-        f: Callable,
-        grad_f: Callable,
-        hess_f: Callable,
         p: Callable,
         grad_p: Callable,
         hess_p: Callable,
@@ -31,9 +28,20 @@ class SPDAP:
         newton_tolerance: float,
         M: float = 1e6,
         ssn_steps: int = 100,
+        target: np.ndarray = np.array([]),
+        X: np.ndarray = np.array([]),
+        reproducing_kernel: Callable = None,
+        k_tilde: Callable = None,
+        k_tilde_sigma: Callable = None,
+        f: Callable = None,
+        grad_f: Callable = None,
+        hess_f: Callable = None,
+        kernel: Callable = None,
+        problem: str = "euclidean"
     ) -> None:
         self.target = target
         self.kernel = kernel
+        self.j = j
         self.f = f
         self.grad_f = grad_f
         self.hess_f = hess_f
@@ -44,19 +52,23 @@ class SPDAP:
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.u_0 = Measure()
-        self.j = lambda u: self.f(u.duality_pairing(self.kernel)) + self.g(
-            u.coefficients
-        )
-        self.M_0 = float(
-            min(M, self.j(self.u_0) / self.alpha)
+        self.M = float(
+            max(min(M, self.j(self.u_0) / self.alpha),1)
         )  # Bound on the norm of iterates
-        self.M = self.M_0
         self.machine_precision = 1e-12
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
         self.newton_tolerance = newton_tolerance
+        self.X = X
+        self.reproducing_kernel = reproducing_kernel
+        self.k_tilde = k_tilde
+        self.k_tilde_sigma = k_tilde_sigma
+        if problem == "euclidean":
+            self.finite_dimensional_step = self.finite_dimensional_step_euclidean
+        else:
+            self.finite_dimensional_step = self.finite_dimensional_step_rkhs
 
-    def finite_dimensional_step(
+    def finite_dimensional_step_euclidean(
         self,
         u: Measure,
     ) -> Measure:
@@ -81,7 +93,39 @@ class SPDAP:
         candidates = [u_plus, u]
         values = [self.j(u_) for u_ in candidates]
         best_value = np.argmin(values)
-        u_plus = candidates[best_value]
+        u_plus = candidates[best_value].copy()
+        return u_plus
+    
+    def finite_dimensional_step_rkhs(
+        self,
+        u: Measure,
+    ) -> Measure:
+        support = u.support.flatten()
+        diff_support = np.subtract.outer(support, support)
+        hessian = self.k_tilde_sigma(diff_support)
+        diff_X = np.subtract.outer(self.X, support)
+        target_part = self.k_tilde(diff_X)
+        finite_j = lambda weights: 0.5 * weights.T @ hessian @ weights - np.sum(target_part @ weights)/len(self.X) + self.alpha * np.linalg.norm(weights, ord=1) + 1
+        local_p = lambda weights: np.sum(target_part, axis=0)/len(self.X) - hessian @ weights
+        u_0 = u.coefficients.copy()
+        ssn = SSN_RKHS(
+            alpha=self.alpha,
+            M=self.M,
+            g=self.g,
+            p=local_p,
+            hessian=hessian,
+            j=finite_j,
+            maximum_iterations=self.ssn_steps,
+        )
+        ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
+        u_plus = Measure(
+            support=u.support[ssn_solution != 0].copy(),
+            coefficients=ssn_solution[ssn_solution != 0].copy(),
+        )
+        candidates = [u_plus, u]
+        values = [self.j(u_) for u_ in candidates]
+        best_value = np.argmin(values)
+        u_plus = candidates[best_value].copy()
         return u_plus
 
     def gcg_step(
@@ -100,7 +144,7 @@ class SPDAP:
             M=self.M,
             global_search_resolution=self.global_search_resolution,
             alpha=self.alpha,
-            len_target=len(self.target),
+            len_target=len(self.target) if len(self.target) else 100,
             grad_p=self.grad_p,
             hess_p=self.hess_p,
             mode=sampling,
@@ -145,7 +189,7 @@ class SPDAP:
                 # Low-dimensional step
                 u = self.finite_dimensional_step(u_plus)
                 p_u = self.p(u)
-                q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+                q_u = self.g(u.coefficients) - u.duality_pairing(p_u) 
                 self.M = float(self.j(u) / self.alpha)
 
             u_plus, success, epsilon, phi_val = self.gcg_step(
@@ -165,8 +209,9 @@ class SPDAP:
             objective_values.append(self.j(u))
 
             logging.info(
-                f"{k}: Lazy {success}, Phi {phi_val:.3E}, q: {q_u:.3E}, support {u.support}, objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
+                f"{k}: Lazy {success}, Phi {phi_val:.3E}, epsilon: {epsilon:.3E}, support {len(u.support)}, objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
             )
+            logging.info("=====================================================================0")
             k += 1
         logging.info(
             f"Algorithm converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
