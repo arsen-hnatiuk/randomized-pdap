@@ -37,7 +37,10 @@ class SPDAP:
         grad_f: Callable = None,
         hess_f: Callable = None,
         kernel: Callable = None,
-        problem: str = "euclidean"
+        problem: str = "euclidean",
+        Omega_type: str = "euclidean",
+        simple_batch: int = 1000000,
+        grad_batch: int = 1000000
     ) -> None:
         self.target = target
         self.kernel = kernel
@@ -51,10 +54,7 @@ class SPDAP:
         self.hess_p = hess_p
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
-        self.u_0 = Measure()
-        self.M = float(
-            max(min(M, self.j(self.u_0) / self.alpha),1)
-        )  # Bound on the norm of iterates
+        self.M = M  # Bound on the norm of iterates
         self.machine_precision = 1e-12
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
@@ -63,6 +63,9 @@ class SPDAP:
         self.reproducing_kernel = reproducing_kernel
         self.k_tilde = k_tilde
         self.k_tilde_sigma = k_tilde_sigma
+        self.Omega_type = Omega_type
+        self.simple_batch = simple_batch
+        self.grad_batch = grad_batch
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -86,6 +89,7 @@ class SPDAP:
             maximum_iterations=self.ssn_steps,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
+        del ssn, K_support
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
@@ -118,6 +122,7 @@ class SPDAP:
             maximum_iterations=self.ssn_steps,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
+        del ssn
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
@@ -149,10 +154,14 @@ class SPDAP:
             hess_p=self.hess_p,
             mode=sampling,
             newton_tolerance=self.newton_tolerance,
+            Omega_type=self.Omega_type,
+            simple_batch=self.simple_batch,
+            grad_batch=self.grad_batch
         )
         best_val, best_point, success = global_search.solve(
             u, epsilon, q_u, p_u, temperature
         )
+        del global_search
         if mode == "lazy" and not success:
             epsilon /= 2
         v = Measure(
@@ -169,25 +178,35 @@ class SPDAP:
         sampling: str = "stochastic",
         mode: str = "lazy",
         temperature: float = 1.0,
+        u_0: Measure = Measure(),
+        max_time: float = 1000.0
     ) -> dict:
-        u = self.u_0 * 1
+        u = u_0 * 1
+        self.M = float(
+            max(min(self.M, self.j(u) / self.alpha),1)
+        )  # Bound on the norm of iterates
         if mode == "lazy":
             epsilon = max(1, 0.25 * self.j(u))
         else:
-            epsilon = 1e10
+            epsilon = 1e100
         phi_val = np.inf
-        u_plus = self.u_0 * 1
+        u_plus = u * 1
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         k = 0
         initial_time = time.time()
-        times = [time.time() - initial_time]
-        supports = [0]
-        objective_values = [self.j(u_plus)]
-        while phi_val > tol:
+        times = []
+        supports = []
+        objective_values = []
+        loss_values = []
+        us = []
+        while phi_val > tol and (time.time() - initial_time) < max_time:
             if len(u_plus.coefficients):
-                # Low-dimensional step
                 u = self.finite_dimensional_step(u_plus)
+                # candidates = [u_coef, u]
+                # values = [self.j(u_) for u_ in candidates]
+                # best_value = np.argmin(values)
+                # u = candidates[best_value].copy()
                 p_u = self.p(u)
                 q_u = self.g(u.coefficients) - u.duality_pairing(p_u) 
                 self.M = float(self.j(u) / self.alpha)
@@ -203,17 +222,22 @@ class SPDAP:
                 temperature=temperature,
             )
 
-            # # Update metrics
+            # Update metrics
             times.append(time.time() - initial_time)
             supports.append(len(u.coefficients))
             objective_values.append(self.j(u))
+            if self.f:
+                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
+            else:
+                loss_values.append(None)
+            us.append(u)
 
             logging.info(
-                f"{k}: Lazy {success}, Phi {phi_val:.3E}, epsilon: {epsilon:.3E}, support {len(u.support)}, objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
+                f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
             )
-            logging.info("=====================================================================0")
+            logging.info("======================================================================")
             k += 1
         logging.info(
             f"Algorithm converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
         )
-        return u, times, supports, objective_values
+        return u, times, supports, objective_values, loss_values, us

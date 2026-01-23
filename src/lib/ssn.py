@@ -30,11 +30,19 @@ class SSN:
             self.g = g
             self.f = f
             self.grad_f = grad_f
-            self.hess_f = hess_f
             self.p = lambda u: -np.array(self.K.T @ self.grad_f(self.K @ u))  # -f'
-            self.hessian = lambda u: np.array(
-                self.K.T @ self.hess_f(self.K @ u) @ self.K
-            )
+            if np.linalg.norm(hess_f(np.ones(len(self.target)))-hess_f(0.5*np.ones(len(self.target)))):
+                self.hess_f = hess_f
+                self.hessian_matrix = None
+                self.hessian = lambda u: np.array(
+                    self.K.T @ self.hess_f(self.K @ u) @ self.K
+                )
+            else:
+                # Constant Hessian
+                self.hess_f = hess_f(np.ones(len(self.target)))
+                self.hessian_matrix = self.K.T @ self.hess_f @ self.K
+                self.hessian = lambda u: self.hessian_matrix
+                self.hess_f = None
             self.j = lambda u: float(self.f(self.K @ u) + self.g(u))
             self.M = M
             self.maximum_iterations = maximum_iterations

@@ -4,13 +4,9 @@ import numpy as np
 import scipy as sp
 import logging
 import time
-import jax
-from itertools import product
-from typing import Callable, Union
+from typing import Callable
 from sklearn.utils import gen_batches
 from lib.measure import Measure
-
-jax.config.update("jax_enable_x64", True)
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -27,15 +23,18 @@ class GlobalSearch:
         len_target: int,
         grad_p: Callable,
         hess_p: Callable,
+        Omega_type: str,
         mode: str = "stochastic",
         newton_tolerance: float = 5e-2,
         sampling_probability: float = 0.99,
-        sample_size=1000,
+        sample_size: int = 1000,
+        simple_batch: int = 1000000,
+        grad_batch: int = 1000000
     ) -> None:
         self.Omega = Omega
         self.M = M
         self.global_search_resolution = global_search_resolution
-        self.batching_constant = 2e8
+        self.batching_constant = 3e8
         self.len_target = len_target
         self.alpha = alpha
         self.grad_p = grad_p
@@ -44,6 +43,9 @@ class GlobalSearch:
         self.sampling_probabilty = sampling_probability
         self.sample_size = sample_size
         self.stop_search = 5
+        self.Omega_type = Omega_type
+        self.simple_batch = simple_batch
+        self.grad_batch = grad_batch
         if mode == "deterministic":
             self.get_grid = self.deterministic_grid
         elif mode == "stochastic":
@@ -54,47 +56,61 @@ class GlobalSearch:
     ) -> np.ndarray:
         # Project an array into domain, parallelized
         x = np.array(x).copy()
-        if x.shape[1] > self.Omega.shape[0]:
-            # Also project the weights
-            local_Omega = np.vstack((np.array([-self.M, self.M]), self.Omega))
-            variance_dimension += 1
+        if self.Omega_type == "sphere":
+            norms = np.linalg.norm(x, axis=1)
+            x = np.divide(x, norms.reshape(-1, 1))
         else:
-            local_Omega = self.Omega
-            variance_dimension += 0
-        for i, bounds in zip(range(x.shape[1]), local_Omega):
-            column = x[:, i].copy()
-            if i != variance_dimension:
-                x[:, i] = np.clip(column, bounds[0], bounds[1])
+            if x.shape[1] > self.Omega.shape[0]:
+                # Also project the weights
+                local_Omega = np.vstack((np.array([-self.M, self.M]), self.Omega))
+                variance_dimension += 1
+            else:
+                local_Omega = self.Omega
+                variance_dimension += 0
+            for i, bounds in zip(range(x.shape[1]), local_Omega):
+                column = x[:, i].copy()
+                if i != variance_dimension:
+                    x[:, i] = np.clip(column, bounds[0], bounds[1])
         return x
 
     def sample_domain(
         self, size: int, u: Measure = Measure(), mode: str = "uniform"
     ) -> np.ndarray:
         # Generate a uniform sample of shape (size,domain.shape[0]) in the given domain
-        columns = []
-        for i, bounds in enumerate(self.Omega):
-            if i == 0:
-                if mode == "exponential":
-                    if len(u.coefficients):
-                        distribution_parameter = max(u.support[:, 0].max(), bounds[1])
-                    else:
-                        distribution_parameter = bounds[1]
-                    columns.append(
-                        np.random.exponential(
-                            scale=distribution_parameter, size=(size, 1)
+        if self.Omega_type == "sphere":
+            dimensions = self.Omega.shape[0]
+            sample_raw = np.random.multivariate_normal(
+                mean=np.zeros(dimensions),
+                cov=np.eye(dimensions),
+                size=size,
+            )
+            sample_norms = np.linalg.norm(sample_raw, axis=1)
+            sample = np.divide(sample_raw, sample_norms.reshape(-1, 1))
+        else:
+            columns = []
+            for i, bounds in enumerate(self.Omega):
+                if i == 0:
+                    if mode == "exponential":
+                        if len(u.coefficients):
+                            distribution_parameter = max(u.support[:, 0].max(), bounds[1])
+                        else:
+                            distribution_parameter = bounds[1]
+                        columns.append(
+                            np.random.exponential(
+                                scale=distribution_parameter, size=(size, 1)
+                            )
+                            + bounds[0]
                         )
-                        + bounds[0]
-                    )
-                elif mode == "uniform":
+                    elif mode == "uniform":
+                        columns.append(
+                            np.random.sample((size, 1)) * (bounds[1] - bounds[0])
+                            + bounds[0]
+                        )
+                else:
                     columns.append(
-                        np.random.sample((size, 1)) * (bounds[1] - bounds[0])
-                        + bounds[0]
+                        np.random.sample((size, 1)) * (bounds[1] - bounds[0]) + bounds[0]
                     )
-            else:
-                columns.append(
-                    np.random.sample((size, 1)) * (bounds[1] - bounds[0]) + bounds[0]
-                )
-        sample = np.concatenate(columns, axis=1)
+            sample = np.concatenate(columns, axis=1)
         return sample
 
     def deterministic_grid(
@@ -120,6 +136,8 @@ class GlobalSearch:
             .reshape(len(self.Omega), -1)
             .T
         )
+        if self.Omega_type == "sphere":
+            grid = np.divide(grid, np.linalg.norm(grid, axis=1).reshape(-1, 1))
         if len(u.coefficients):
             grid = np.vstack([grid, u.support])
         grid_vals = p_norm(grid)
@@ -165,12 +183,13 @@ class GlobalSearch:
         return value
 
     def batch_compute(
-        self, inputs: np.ndarray, func: Callable, batch_size: int = int(1e4)
+        self, inputs: np.ndarray, func: Callable, batch_size: int = int(1e6)
     ) -> np.ndarray:
         results = []
         for batch in gen_batches(len(inputs), batch_size):
             batch_results = func(inputs[batch])
             results.append(batch_results)
+            del batch
             del batch_results
         return np.hstack(results).flatten()
 
@@ -243,13 +262,13 @@ class GlobalSearch:
 
         while mesh > self.newton_tolerance:  # or not sampled_local:
             if not len(lipschitzs):
-                lipschitzs = self.batch_compute(grid, lipschitz_function)
+                lipschitzs = self.batch_compute(grid, lipschitz_function, self.grad_batch)
             else:
                 points_new_lipschitzs = self.batch_compute(
-                    points_new, lipschitz_function
+                    points_new, lipschitz_function, self.grad_batch
                 )
-                lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
                 del points_new
+                lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
                 del points_new_lipschitzs
 
             grid, grid_vals, lipschitzs = self.separate_points(
@@ -265,9 +284,7 @@ class GlobalSearch:
             points_new = self.project_into_domain(points_new_raw)
 
             # Compute the |p| values of trial points
-            points_new_vals = p_norm(
-                points_new
-            )  # might contain invalid points (0 vals)
+            points_new_vals = self.batch_compute(points_new, p_norm, self.simple_batch) # might contain invalid points (0 vals)
             valid_indices = points_new_vals > 0
             points_new = points_new[valid_indices]
             points_new_vals = points_new_vals[valid_indices]
@@ -297,11 +314,11 @@ class GlobalSearch:
             # sampled_local = True  # We want to enter the loop at least once
 
         if not len(lipschitzs):
-            lipschitzs = self.batch_compute(grid, lipschitz_function)
+            lipschitzs = self.batch_compute(grid, lipschitz_function, self.grad_batch)
         else:
-            points_new_lipschitzs = self.batch_compute(points_new, lipschitz_function)
-            lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
+            points_new_lipschitzs = self.batch_compute(points_new, lipschitz_function, self.grad_batch)
             del points_new
+            lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
             del points_new_lipschitzs
         grid, grid_vals, lipschitzs = self.separate_points(
             grid, grid_vals, mesh, best_val, lipschitzs
@@ -344,6 +361,9 @@ class GlobalSearch:
                 ):
                     try:
                         d = np.linalg.solve(hessian, -gradient)  # Newton step
+                        if self.Omega_type == "sphere":
+                            projection = np.eye(len(point)) - np.outer(point, point)
+                            d = projection @ d
                     except np.linalg.LinAlgError:
                         d = 0.1 * gradient
                     new_points_plus[i] = point + d
