@@ -179,7 +179,7 @@ class SPDAP:
         mode: str = "lazy",
         temperature: float = 1.0,
         u_0: Measure = Measure(),
-        max_time: float = 1000.0
+        max_time: float = 3600.0
     ) -> dict:
         u = u_0 * 1
         self.M = float(
