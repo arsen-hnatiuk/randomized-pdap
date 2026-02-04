@@ -40,7 +40,9 @@ class SPDAP:
         problem: str = "euclidean",
         Omega_type: str = "euclidean",
         simple_batch: int = 1000000,
-        grad_batch: int = 1000000
+        grad_batch: int = 1000000,
+        sample_size: int = 1000,
+        sampling_probability: float = 0.99,
     ) -> None:
         self.target = target
         self.kernel = kernel
@@ -66,6 +68,8 @@ class SPDAP:
         self.Omega_type = Omega_type
         self.simple_batch = simple_batch
         self.grad_batch = grad_batch
+        self.sample_size = sample_size
+        self.sampling_probability = sampling_probability
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -156,21 +160,29 @@ class SPDAP:
             newton_tolerance=self.newton_tolerance,
             Omega_type=self.Omega_type,
             simple_batch=self.simple_batch,
-            grad_batch=self.grad_batch
+            grad_batch=self.grad_batch,
+            sample_size=self.sample_size,
+            sampling_probability=self.sampling_probability
         )
-        best_val, best_point, success = global_search.solve(
+        best_val, found_points, success = global_search.solve(
             u, epsilon, q_u, p_u, temperature
         )
         del global_search
         if mode == "lazy" and not success:
             epsilon /= 2
-        v = Measure(
-            support=[best_point], coefficients=[self.M * np.sign(p_u(best_point)[0])]
-        )
+        phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        if phi_val > q_u:
+            v = Measure(
+                support=found_points, coefficients=self.M * np.sign(p_u(found_points))
+            )
+        else:
+            v = Measure()
+        # v = Measure(
+        #     support=[best_point], coefficients=[self.M * np.sign(p_u(best_point)[0])]
+        # )
         eta = 4 / (k + 5)
         u_plus = u * (1 - eta) + v * eta
-        phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
-        return u_plus, success, epsilon, phi_val
+        return u_plus, success, epsilon, phi_val, found_points
 
     def solve(
         self,
@@ -208,10 +220,15 @@ class SPDAP:
                 # best_value = np.argmin(values)
                 # u = candidates[best_value].copy()
                 p_u = self.p(u)
-                q_u = self.g(u.coefficients) - u.duality_pairing(p_u) 
+                q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+                # if np.abs(q_u)>1e-7:
+                    # logging.info(found_points)
+                    # logging.info("-----------------------------------------")
+                    # logging.info(old_u.support)
+                # old_u = u.copy()
                 self.M = float(self.j(u) / self.alpha)
 
-            u_plus, success, epsilon, phi_val = self.gcg_step(
+            u_plus, success, epsilon, phi_val, found_points = self.gcg_step(
                 u=u,
                 k=k,
                 sampling=sampling,

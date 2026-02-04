@@ -25,6 +25,7 @@ class GlobalSearch:
         hess_p: Callable,
         Omega_type: str,
         mode: str = "stochastic",
+        search_method: str = "newton",
         newton_tolerance: float = 5e-2,
         sampling_probability: float = 0.99,
         sample_size: int = 1000,
@@ -35,6 +36,7 @@ class GlobalSearch:
         self.M = M
         self.global_search_resolution = global_search_resolution
         self.batching_constant = 3e8
+        self.max_found_points = 1
         self.len_target = len_target
         self.alpha = alpha
         self.grad_p = grad_p
@@ -46,6 +48,7 @@ class GlobalSearch:
         self.Omega_type = Omega_type
         self.simple_batch = simple_batch
         self.grad_batch = grad_batch
+        self.search_method = search_method
         if mode == "deterministic":
             self.get_grid = self.deterministic_grid
         elif mode == "stochastic":
@@ -415,6 +418,34 @@ class GlobalSearch:
             point_steps += 1
 
         return success, grid, grid_vals, best_point, best_val
+    
+    def post_process_global_search(
+        self,
+        success: bool,
+        grid: np.ndarray,
+        grid_vals: np.ndarray,
+        best_point: np.ndarray,
+        best_val: float,
+    ) -> tuple:
+        valid_indices = np.where(grid_vals > self.alpha)[0]
+        valid_grid = grid[valid_indices]
+        valid_grid_vals = grid_vals[valid_indices]
+        order_indices = np.argsort(valid_grid_vals)[::-1]
+        order_grid = valid_grid[order_indices][: self.max_found_points]
+
+        if not len(order_grid):
+            found_points = np.array([best_point])
+        else:
+            found_points = np.array([order_grid[0]])
+        for point in order_grid[1:]:
+            local_distances = np.linalg.norm(found_points - point, axis=1)
+            if np.all(local_distances > self.newton_tolerance):
+                found_points = np.vstack((found_points, point))
+        return (
+            best_val,
+            found_points,
+            success,
+        )
 
     def solve(
         self,
@@ -447,16 +478,22 @@ class GlobalSearch:
                 q_u,
             )
             if success:
-                return best_val, best_point, success
+                return self.post_process_global_search(
+                    success, grid, grid_vals, best_point, best_val
+                )
 
         success, grid, grid_vals, best_point, best_val = self.get_grid(
             u, p_norm, grad_p, q_u, epsilon, temperature
         )
         if success:
-            return best_val, best_point, success
+            return self.post_process_global_search(
+                    success, grid, grid_vals, best_point, best_val
+                )
 
         # Optimize the grid with Newton steps
         success, grid, grid_vals, best_point, best_val = self.newton_steps(
             p_norm, grad_p, hess_p, grid, grid_vals, epsilon, best_point, best_val, q_u
         )
-        return best_val, best_point, success
+        return self.post_process_global_search(
+                    success, grid, grid_vals, best_point, best_val
+                )
