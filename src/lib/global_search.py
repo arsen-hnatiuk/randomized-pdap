@@ -30,7 +30,8 @@ class GlobalSearch:
         sampling_probability: float = 0.99,
         sample_size: int = 1000,
         simple_batch: int = 1000000,
-        grad_batch: int = 1000000
+        grad_batch: int = 1000000,
+        log_results: bool = True,
     ) -> None:
         self.Omega = Omega
         self.M = M
@@ -49,6 +50,7 @@ class GlobalSearch:
         self.simple_batch = simple_batch
         self.grad_batch = grad_batch
         self.search_method = search_method
+        self.log_results = log_results
         if mode == "deterministic":
             self.get_grid = self.deterministic_grid
         elif mode == "stochastic":
@@ -95,7 +97,9 @@ class GlobalSearch:
                 if i == 0:
                     if mode == "exponential":
                         if len(u.coefficients):
-                            distribution_parameter = max(u.support[:, 0].max(), bounds[1])
+                            distribution_parameter = max(
+                                u.support[:, 0].max(), bounds[1]
+                            )
                         else:
                             distribution_parameter = bounds[1]
                         columns.append(
@@ -111,7 +115,8 @@ class GlobalSearch:
                         )
                 else:
                     columns.append(
-                        np.random.sample((size, 1)) * (bounds[1] - bounds[0]) + bounds[0]
+                        np.random.sample((size, 1)) * (bounds[1] - bounds[0])
+                        + bounds[0]
                     )
             sample = np.concatenate(columns, axis=1)
         return sample
@@ -259,13 +264,16 @@ class GlobalSearch:
         best_val = grid_vals[best_index]
         phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
         success = phi_val >= epsilon
-        logging.info(f"Global Sampling. {len(grid_vals)} points, mesh: {mesh:.3E}")
+        if self.log_results:
+            logging.info(f"Global Sampling. {len(grid_vals)} points, mesh: {mesh:.3E}")
         if success:
             return success, grid, grid_vals, best_point, best_val
 
         while mesh > self.newton_tolerance:  # or not sampled_local:
             if not len(lipschitzs):
-                lipschitzs = self.batch_compute(grid, lipschitz_function, self.grad_batch)
+                lipschitzs = self.batch_compute(
+                    grid, lipschitz_function, self.grad_batch
+                )
             else:
                 points_new_lipschitzs = self.batch_compute(
                     points_new, lipschitz_function, self.grad_batch
@@ -287,7 +295,9 @@ class GlobalSearch:
             points_new = self.project_into_domain(points_new_raw)
 
             # Compute the |p| values of trial points
-            points_new_vals = self.batch_compute(points_new, p_norm, self.simple_batch) # might contain invalid points (0 vals)
+            points_new_vals = self.batch_compute(
+                points_new, p_norm, self.simple_batch
+            )  # might contain invalid points (0 vals)
             valid_indices = points_new_vals > 0
             points_new = points_new[valid_indices]
             points_new_vals = points_new_vals[valid_indices]
@@ -296,7 +306,10 @@ class GlobalSearch:
             grid = np.vstack((grid, points_new))
             grid_vals = np.append(grid_vals, points_new_vals)
             mesh = mesh_reduction * mesh
-            logging.info(f"Local Sampling. {len(grid_vals)} points, mesh: {mesh:.3E}")
+            if self.log_results:
+                logging.info(
+                    f"Local Sampling. {len(grid_vals)} points, mesh: {mesh:.3E}"
+                )
 
             # Update the best value
             best_index = np.argmax(points_new_vals)
@@ -319,7 +332,9 @@ class GlobalSearch:
         if not len(lipschitzs):
             lipschitzs = self.batch_compute(grid, lipschitz_function, self.grad_batch)
         else:
-            points_new_lipschitzs = self.batch_compute(points_new, lipschitz_function, self.grad_batch)
+            points_new_lipschitzs = self.batch_compute(
+                points_new, lipschitz_function, self.grad_batch
+            )
             del points_new
             lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
             del points_new_lipschitzs
@@ -327,6 +342,34 @@ class GlobalSearch:
             grid, grid_vals, mesh, best_val, lipschitzs
         )
         return success, grid, grid_vals, best_point, best_val
+
+    def grad_steps(
+        self, points: np.ndarray, gradients: np.ndarray, p_norm: Callable
+    ) -> tuple:
+        # Armijo line search
+        beta = 0.5
+        sigma = 0.5
+        grad_norms = np.linalg.norm(gradients, axis=1) ** 2
+        p_vals = p_norm(points)
+        update_indices = np.array([True] * len(points))
+        new_points_plus = points.copy()
+        new_points_minus = points.copy()
+        for m in range(25):
+            local_grad = gradients[update_indices] * (beta**m)
+            new_points_plus[update_indices] = points[update_indices] + local_grad
+            new_points_minus[update_indices] = points[update_indices] - local_grad
+            projected_plus = self.project_into_domain(new_points_plus[update_indices])
+            projected_minus = self.project_into_domain(new_points_minus[update_indices])
+            p_vals_plus = p_norm(projected_plus)
+            p_vals_minus = p_norm(projected_minus)
+            p_vals_update = np.maximum(p_vals_plus, p_vals_minus)
+            descent_term = sigma * (beta**m) * grad_norms[update_indices]
+            update_indices[update_indices] = (
+                p_vals_update < p_vals[update_indices] + descent_term
+            )
+            if not any(update_indices):
+                break
+        return new_points_plus, new_points_minus
 
     def newton_steps(
         self,
@@ -340,7 +383,8 @@ class GlobalSearch:
         best_val: float,
         q_u: float,
     ) -> tuple:
-        logging.info(f"Newton start points: {len(grid_vals)}")
+        if self.log_results:
+            logging.info(f"Newton start points: {len(grid_vals)}")
         success = False
         batching_factor = (
             self.len_target * self.Omega.shape[0] * (self.Omega.shape[0] + 1)
@@ -358,7 +402,13 @@ class GlobalSearch:
                 new_points_plus = np.zeros(batch_points.shape)
                 new_points_minus = np.zeros(batch_points.shape)
                 gradients = grad_p(batch_points)
-                hessians = hess_p(batch_points)
+                if self.search_method == "newton":
+                    hessians = hess_p(batch_points)
+                else:
+                    hessians = [None] * len(gradients)
+                faulty_indices = []
+                faulty_points = []
+                faulty_gradients = []
                 for i, (point, gradient, hessian) in enumerate(
                     zip(batch_points, gradients, hessians)
                 ):
@@ -367,10 +417,18 @@ class GlobalSearch:
                         if self.Omega_type == "sphere":
                             projection = np.eye(len(point)) - np.outer(point, point)
                             d = projection @ d
-                    except np.linalg.LinAlgError:
-                        d = 0.1 * gradient
-                    new_points_plus[i] = point + d
-                    new_points_minus[i] = point - d
+                        new_points_plus[i] = point + d
+                        new_points_minus[i] = point - d
+                    except np.linalg.LinAlgError:  # Gradient step with armijo
+                        faulty_indices.append(i)
+                        faulty_points.append(point)
+                        faulty_gradients.append(gradient)
+                if len(faulty_indices):
+                    faulty_new_points_plus, faulty_new_points_minus = self.grad_steps(
+                        np.array(faulty_points), np.array(faulty_gradients), p_norm
+                    )
+                    new_points_plus[np.array(faulty_indices)] = faulty_new_points_plus
+                    new_points_minus[np.array(faulty_indices)] = faulty_new_points_minus
                 projected_new_points_plus = self.project_into_domain(
                     new_points_plus
                 ).copy()
@@ -418,7 +476,7 @@ class GlobalSearch:
             point_steps += 1
 
         return success, grid, grid_vals, best_point, best_val
-    
+
     def post_process_global_search(
         self,
         success: bool,
@@ -487,13 +545,13 @@ class GlobalSearch:
         )
         if success:
             return self.post_process_global_search(
-                    success, grid, grid_vals, best_point, best_val
-                )
+                success, grid, grid_vals, best_point, best_val
+            )
 
         # Optimize the grid with Newton steps
         success, grid, grid_vals, best_point, best_val = self.newton_steps(
             p_norm, grad_p, hess_p, grid, grid_vals, epsilon, best_point, best_val, q_u
         )
         return self.post_process_global_search(
-                    success, grid, grid_vals, best_point, best_val
-                )
+            success, grid, grid_vals, best_point, best_val
+        )

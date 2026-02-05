@@ -20,6 +20,7 @@ class SSN_RKHS:
         j: Callable,
         p: Callable,
         maximum_iterations: int = 1000,
+        log_results: bool = True,
     ) -> None:
         self.machine_precision = 1e-12
         self.alpha = alpha
@@ -29,6 +30,7 @@ class SSN_RKHS:
         self.j = j
         self.M = M
         self.maximum_iterations = maximum_iterations
+        self.log_results = log_results
 
     def Psi(self, u: np.ndarray) -> np.ndarray:
         # sup_v <p(u),v-u>+g(u)-g(v)
@@ -61,9 +63,10 @@ class SSN_RKHS:
         k = 0
         while psi_val > tol:
             if k > self.maximum_iterations:
-                logging.info(
-                    f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: MAX ITERATIONS REACHED, {psi_val:.3E} achieved"
-                )
+                if self.log_results:
+                    logging.info(
+                        f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: MAX ITERATIONS REACHED, {psi_val:.3E} achieved"
+                    )
                 if self.j(prox_q) <= initial_j:
                     return prox_q
                 else:
@@ -77,9 +80,10 @@ class SSN_RKHS:
                 try:
                     direction = np.linalg.solve(left_hand + theta * Id, right_hand)
                 except np.linalg.LinAlgError:
-                    logging.info(
-                        f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: LINEAR SYSTEM NOT SOLVABLE, {psi_val:.3E} achieved"
-                    )
+                    if self.log_results:
+                        logging.info(
+                            f"SSN in {len(prox_q)} dimensions and tolerance {tol:.3E}: LINEAR SYSTEM NOT SOLVABLE, {psi_val:.3E} achieved"
+                        )
                     if self.j(prox_q) <= initial_j:
                         return prox_q
                     else:
@@ -92,9 +96,10 @@ class SSN_RKHS:
             psi_val = self.Psi(prox_q)
             k += 1
 
-        # logging.info(
-        #     f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
-        # )
+        # if self.log_results:
+        #     logging.info(
+        #         f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
+        #     )
         if self.j(prox_q) <= initial_j:
             return prox_q
         else:

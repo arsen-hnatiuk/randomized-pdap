@@ -39,6 +39,7 @@ class SPDAP:
         kernel: Callable = None,
         problem: str = "euclidean",
         Omega_type: str = "euclidean",
+        search_method: str = "newton",
         simple_batch: int = 1000000,
         grad_batch: int = 1000000,
         sample_size: int = 1000,
@@ -70,14 +71,14 @@ class SPDAP:
         self.grad_batch = grad_batch
         self.sample_size = sample_size
         self.sampling_probability = sampling_probability
+        self.search_method = search_method
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
             self.finite_dimensional_step = self.finite_dimensional_step_rkhs
 
     def finite_dimensional_step_euclidean(
-        self,
-        u: Measure,
+        self, u: Measure, log_results: bool = True
     ) -> Measure:
         K_support = self.kernel(u.support).T
         u_0 = u.coefficients.copy()
@@ -91,6 +92,7 @@ class SPDAP:
             grad_f=self.grad_f,
             hess_f=self.hess_f,
             maximum_iterations=self.ssn_steps,
+            log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
         del ssn, K_support
@@ -103,18 +105,25 @@ class SPDAP:
         best_value = np.argmin(values)
         u_plus = candidates[best_value].copy()
         return u_plus
-    
+
     def finite_dimensional_step_rkhs(
-        self,
-        u: Measure,
+        self, u: Measure, log_results: bool = True
     ) -> Measure:
         support = u.support.flatten()
         diff_support = np.subtract.outer(support, support)
         hessian = self.k_tilde_sigma(diff_support)
         diff_X = np.subtract.outer(self.X, support)
         target_part = self.k_tilde(diff_X)
-        finite_j = lambda weights: 0.5 * weights.T @ hessian @ weights - np.sum(target_part @ weights)/len(self.X) + self.alpha * np.linalg.norm(weights, ord=1) + 1
-        local_p = lambda weights: np.sum(target_part, axis=0)/len(self.X) - hessian @ weights
+        finite_j = (
+            lambda weights: 0.5 * weights.T @ hessian @ weights
+            - np.sum(target_part @ weights) / len(self.X)
+            + self.alpha * np.linalg.norm(weights, ord=1)
+            + 1
+        )
+        local_p = (
+            lambda weights: np.sum(target_part, axis=0) / len(self.X)
+            - hessian @ weights
+        )
         u_0 = u.coefficients.copy()
         ssn = SSN_RKHS(
             alpha=self.alpha,
@@ -124,6 +133,7 @@ class SPDAP:
             hessian=hessian,
             j=finite_j,
             maximum_iterations=self.ssn_steps,
+            log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
         del ssn
@@ -147,6 +157,7 @@ class SPDAP:
         q_u: float,
         p_u: Callable,
         temperature: float,
+        log_results: bool = True,
     ) -> tuple:
         global_search = GlobalSearch(
             Omega=self.Omega,
@@ -162,7 +173,9 @@ class SPDAP:
             simple_batch=self.simple_batch,
             grad_batch=self.grad_batch,
             sample_size=self.sample_size,
-            sampling_probability=self.sampling_probability
+            sampling_probability=self.sampling_probability,
+            search_method=self.search_method,
+            log_results=log_results,
         )
         best_val, found_points, success = global_search.solve(
             u, epsilon, q_u, p_u, temperature
@@ -177,12 +190,9 @@ class SPDAP:
             )
         else:
             v = Measure()
-        # v = Measure(
-        #     support=[best_point], coefficients=[self.M * np.sign(p_u(best_point)[0])]
-        # )
         eta = 4 / (k + 5)
         u_plus = u * (1 - eta) + v * eta
-        return u_plus, success, epsilon, phi_val, found_points
+        return u_plus, success, epsilon, phi_val
 
     def solve(
         self,
@@ -191,11 +201,12 @@ class SPDAP:
         mode: str = "lazy",
         temperature: float = 1.0,
         u_0: Measure = Measure(),
-        max_time: float = 3600.0
+        max_time: float = 3600.0,
+        log_results: bool = True,
     ) -> dict:
         u = u_0 * 1
         self.M = float(
-            max(min(self.M, self.j(u) / self.alpha),1)
+            max(min(self.M, self.j(u) / self.alpha), 1)
         )  # Bound on the norm of iterates
         if mode == "lazy":
             epsilon = max(1, 0.25 * self.j(u))
@@ -214,21 +225,12 @@ class SPDAP:
         us = []
         while phi_val > tol and (time.time() - initial_time) < max_time:
             if len(u_plus.coefficients):
-                u = self.finite_dimensional_step(u_plus)
-                # candidates = [u_coef, u]
-                # values = [self.j(u_) for u_ in candidates]
-                # best_value = np.argmin(values)
-                # u = candidates[best_value].copy()
+                u = self.finite_dimensional_step(u_plus, log_results)
                 p_u = self.p(u)
                 q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
-                # if np.abs(q_u)>1e-7:
-                    # logging.info(found_points)
-                    # logging.info("-----------------------------------------")
-                    # logging.info(old_u.support)
-                # old_u = u.copy()
                 self.M = float(self.j(u) / self.alpha)
 
-            u_plus, success, epsilon, phi_val, found_points = self.gcg_step(
+            u_plus, success, epsilon, phi_val = self.gcg_step(
                 u=u,
                 k=k,
                 sampling=sampling,
@@ -237,6 +239,7 @@ class SPDAP:
                 q_u=q_u,
                 p_u=p_u,
                 temperature=temperature,
+                log_results=log_results,
             )
 
             # Update metrics
@@ -249,12 +252,16 @@ class SPDAP:
                 loss_values.append(None)
             us.append(u)
 
-            logging.info(
-                f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
-            )
-            logging.info("======================================================================")
+            if log_results:
+                logging.info(
+                    f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
+                )
+                logging.info(
+                    "======================================================================"
+                )
             k += 1
-        logging.info(
-            f"Algorithm converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
-        )
+        if log_results:
+            logging.info(
+                f"Algorithm converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
+            )
         return u, times, supports, objective_values, loss_values, us
