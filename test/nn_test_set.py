@@ -14,7 +14,7 @@ if module_path not in sys.path:
 src_path = (module_path / "src").resolve()
 if src_path not in sys.path:
     sys.path.append(str(src_path))
-from spdap import SPDAP
+from rpdap import RPDAP
 
 results_dir = Path("results/nn_test_set")
 results_dir.mkdir(parents=True, exist_ok=True)
@@ -146,7 +146,7 @@ def bring_to_same_length(arrays):
 
 
 def experiment():
-    exp = SPDAP(
+    exp = RPDAP(
         alpha=alpha,
         Omega=Omega,
         Omega_type="sphere",
@@ -214,19 +214,19 @@ def experiment():
         test_loss.append(2 * test_f(prediction))
     test_loss_lpdap = np.array(test_loss)
 
-    # SPDAP
-    spdap_supports = []
-    spdap_test_losses = []
-    all_times_spdap = []
+    # RPDAP
+    rpdap_supports = []
+    rpdap_test_losses = []
+    all_times_rpdap = []
     for i in range(10):
-        logging.info(f"Computing SPDAP solution {i+1}/10")
+        logging.info(f"Computing RPDAP solution {i+1}/10")
         (
-            u_spdap,
-            times_spdap,
-            supports_spdap,
-            objective_values_spdap,
-            loss_values_spdap,
-            us_spdap,
+            u_rpdap,
+            times_rpdap,
+            supports_rpdap,
+            objective_values_rpdap,
+            loss_values_rpdap,
+            us_rpdap,
         ) = exp.solve(
             tol=1e-12,
             sampling="stochastic",
@@ -235,29 +235,31 @@ def experiment():
             log_results=False,
         )
         test_loss = []
-        for u in us_spdap:
+        for u in us_rpdap:
             prediction = u.duality_pairing(test_kernel)
             test_loss.append(2 * test_f(prediction))
-        spdap_test_losses.append(np.array(test_loss))
-        spdap_supports.append(supports_spdap)
-        all_times_spdap.append(times_spdap)
-    spdap_supports_mean = np.mean(bring_to_same_length(spdap_supports), axis=0)
-    spdap_supports_std = np.std(bring_to_same_length(spdap_supports), axis=0)
+        rpdap_test_losses.append(np.array(test_loss))
+        rpdap_supports.append(supports_rpdap)
+        all_times_rpdap.append(times_rpdap)
+    rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
+    rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
+        10
+    )
 
-    # SLPDAP
+    # RLPDAP
     exp.sampling_probability = 1 - 1e-16
-    slpdap_supports = []
-    slpdap_test_losses = []
-    all_times_slpdap = []
+    rlpdap_supports = []
+    rlpdap_test_losses = []
+    all_times_rlpdap = []
     for i in range(10):
-        logging.info(f"Computing SLPDAP solution {i+1}/10")
+        logging.info(f"Computing RLPDAP solution {i+1}/10")
         (
-            u_slpdap,
-            times_slpdap,
-            supports_slpdap,
-            objective_values_slpdap,
-            loss_values_slpdap,
-            us_slpdap,
+            u_rlpdap,
+            times_rlpdap,
+            supports_rlpdap,
+            objective_values_rlpdap,
+            loss_values_rlpdap,
+            us_rlpdap,
         ) = exp.solve(
             tol=1e-12,
             sampling="stochastic",
@@ -266,14 +268,16 @@ def experiment():
             log_results=False,
         )
         test_loss = []
-        for u in us_slpdap:
+        for u in us_rlpdap:
             prediction = u.duality_pairing(test_kernel)
             test_loss.append(2 * test_f(prediction))
-        slpdap_test_losses.append(np.array(test_loss))
-        slpdap_supports.append(supports_slpdap)
-        all_times_slpdap.append(times_slpdap)
-    slpdap_supports_mean = np.mean(bring_to_same_length(slpdap_supports), axis=0)
-    slpdap_supports_std = np.std(bring_to_same_length(slpdap_supports), axis=0)
+        rlpdap_test_losses.append(np.array(test_loss))
+        rlpdap_supports.append(supports_rlpdap)
+        all_times_rlpdap.append(times_rlpdap)
+    rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
+    rlpdap_supports_ste = np.std(
+        bring_to_same_length(rlpdap_supports), axis=0
+    ) / np.sqrt(10)
 
     results_pdap = adapt_time(
         times_pdap, test_loss_pdap, frame=3600, resolution=resolution
@@ -281,30 +285,31 @@ def experiment():
     results_lpdap = adapt_time(
         times_lpdap, test_loss_lpdap, frame=3600, resolution=resolution
     )
-    spdap_results = []
-    for times, loss in zip(all_times_spdap, spdap_test_losses):
-        spdap_results.append(adapt_time(times, loss, frame=3600, resolution=resolution))
-    spdap_results_mean = np.mean(bring_to_same_length(spdap_results), axis=0)
-    spdap_results_ste = np.std(bring_to_same_length(spdap_results), axis=0) / np.sqrt(
+    rpdap_results = []
+    for times, loss in zip(all_times_rpdap, rpdap_test_losses):
+        rpdap_results.append(adapt_time(times, loss, frame=3600, resolution=resolution))
+    rpdap_results_mean = np.mean(bring_to_same_length(rpdap_results), axis=0)
+    rpdap_results_ste = np.std(bring_to_same_length(rpdap_results), axis=0) / np.sqrt(
         10
     )  # standard error
-    slpdap_results = []
-    for times, loss in zip(all_times_slpdap, slpdap_test_losses):
-        slpdap_results.append(
+    rlpdap_results = []
+    for times, loss in zip(all_times_rlpdap, rlpdap_test_losses):
+        rlpdap_results.append(
             adapt_time(times, loss, frame=3600, resolution=resolution)
         )
-    slpdap_results_mean = np.mean(bring_to_same_length(slpdap_results), axis=0)
-    slpdap_results_ste = np.std(bring_to_same_length(slpdap_results), axis=0) / np.sqrt(
+    rlpdap_results_mean = np.mean(bring_to_same_length(rlpdap_results), axis=0)
+    rlpdap_results_ste = np.std(bring_to_same_length(rlpdap_results), axis=0) / np.sqrt(
         10
     )  # standard error
 
-    # Plot residuals
     logging.getLogger().setLevel(logging.WARNING)  # Supress logging
+
+    # Plot residuals
     fig, ax = plt.subplots(figsize=(15, 5))
-    names = ["PDAP", "LPDAP", "SPDAP", "SLPDAP"]
+    names = ["PDAP", "LPDAP", "RPDAP", "RLPDAP"]
     styles = ["-", "-.", "--", ":"]
     for array, name, style in zip(
-        [results_pdap, results_lpdap, spdap_results_mean, slpdap_results_mean],
+        [results_pdap, results_lpdap, rpdap_results_mean, rlpdap_results_mean],
         names,
         styles,
     ):
@@ -312,17 +317,17 @@ def experiment():
     ax.fill(
         np.hstack(
             (
-                np.arange(len(slpdap_results_mean)) * resolution,
-                np.arange(len(slpdap_results_mean))[::-1] * resolution,
+                np.arange(len(rlpdap_results_mean)) * resolution,
+                np.arange(len(rlpdap_results_mean))[::-1] * resolution,
             )
         ),
         np.hstack(
             (
                 np.maximum(
-                    np.array(slpdap_results_mean) - np.array(slpdap_results_ste), 1e-13
+                    np.array(rlpdap_results_mean) - np.array(rlpdap_results_ste), 1e-13
                 ),
-                np.array(slpdap_results_mean)[::-1]
-                + np.array(slpdap_results_ste)[::-1],
+                np.array(rlpdap_results_mean)[::-1]
+                + np.array(rlpdap_results_ste)[::-1],
             )
         ),
         "red",
@@ -331,16 +336,16 @@ def experiment():
     ax.fill(
         np.hstack(
             (
-                np.arange(len(spdap_results_mean)) * resolution,
-                np.arange(len(spdap_results_mean))[::-1] * resolution,
+                np.arange(len(rpdap_results_mean)) * resolution,
+                np.arange(len(rpdap_results_mean))[::-1] * resolution,
             )
         ),
         np.hstack(
             (
                 np.maximum(
-                    np.array(spdap_results_mean) - np.array(spdap_results_ste), 1e-13
+                    np.array(rpdap_results_mean) - np.array(rpdap_results_ste), 1e-13
                 ),
-                np.array(spdap_results_mean)[::-1] + np.array(spdap_results_ste)[::-1],
+                np.array(rpdap_results_mean)[::-1] + np.array(rpdap_results_ste)[::-1],
             )
         ),
         "green",
@@ -354,8 +359,9 @@ def experiment():
     ax.yaxis.set_label_position("right")
     plt.xlim(1, 1000)
     ax.legend()
-    plt.savefig(results_dir / "test_mse.png")
+    plt.savefig(results_dir / "test_mse.png", bbox_inches="tight")
     plt.close()
+
     logging.getLogger().setLevel(logging.INFO)  # Reinstate logging
 
 

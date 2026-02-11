@@ -12,8 +12,8 @@ logging.basicConfig(
 )
 
 
-class SPDAP:
-    # An implementation of the stochastic Omega sampling approach to finite SPDAP
+class RPDAP:
+    # An implementation of the stochastic Omega sampling approach to finite RPDAP
 
     def __init__(
         self,
