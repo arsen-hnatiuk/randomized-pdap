@@ -1,0 +1,340 @@
+import numpy as np
+import logging
+import time
+from typing import Callable
+from lib.ssn import SSN
+from lib.ssn_rkhs import SSN_RKHS
+from lib.measure import Measure
+from lib.global_search import GlobalSearch
+
+logging.basicConfig(
+    level=logging.DEBUG,
+)
+
+
+class NLGCG:
+    def __init__(
+        self,
+        target: np.ndarray,
+        kernel: Callable,
+        g: Callable,  # Penalty function
+        f: Callable,  # Diligence function
+        f_N: Callable,  # Parameterized diligence function
+        grad_f: Callable,
+        hess_f: Callable,
+        grad_f_N: Callable,
+        hess_f_N: Callable,
+        j: Callable,  # Objective
+        j_N: Callable,  # parameterized objective
+        p: Callable,  # Dual variable
+        grad_p: Callable,
+        hess_p: Callable,
+        grad_j_N: Callable,
+        alpha: float,
+        Omega: np.ndarray,
+        global_search_resolution: int,  # Only for deterministic grid in global search
+        constant_dim: int,
+        kernel_dim: int,
+        R: float,
+        problem: str = "euclidean",
+        Omega_type: str = "euclidean",
+        search_method: str = "newton",
+        simple_batch: int = 1000000,
+        grad_batch: int = 1000000,
+        sample_size: int = 1000,
+        sampling_probability: float = 0.99,
+        M: float = 1e6,
+        ssn_steps: int = 100,
+        newton_tolerance: float = 5e-2,  # Tolerance for Newton steps in Global Search
+    ) -> None:
+        self.target = target
+        self.kernel = kernel
+        self.p = p
+        self.grad_p = grad_p
+        self.hess_p = hess_p
+        self.alpha = alpha
+        self.g = g
+        self.f = f
+        self.f_N = f_N
+        self.grad_f = grad_f
+        self.hess_f = hess_f
+        self.grad_f_N = grad_f_N
+        self.hess_f_N = hess_f_N
+        self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
+        self.j = j
+        self.j_N = j_N
+        self.u_0 = Measure()
+        self.M_0 = float(
+            min(M, self.j(self.u_0) / self.alpha)
+        )  # Bound on the norm of iterates
+        self.M = self.M_0
+        self.R = R
+        self.global_search_resolution = global_search_resolution
+        self.grad_j_N = grad_j_N
+        self.constant_dim = constant_dim
+        self.kernel_dim = kernel_dim
+        self.machine_precision = 1e-12
+        self.ssn_steps = ssn_steps
+        self.newton_tolerance = newton_tolerance
+        self.Omega_type = Omega_type
+        self.search_method = search_method
+        self.simple_batch = simple_batch
+        self.grad_batch = grad_batch
+        self.sample_size = sample_size
+        self.sampling_probability = sampling_probability
+        if problem == "euclidean":
+            self.finite_dimensional_step = self.finite_dimensional_step_euclidean
+        else:
+            self.finite_dimensional_step = self.finite_dimensional_step_rkhs
+
+    def finite_dimensional_step_euclidean(
+        self, u: Measure, log_results: bool = True
+    ) -> Measure:
+        K_support = self.kernel(u.support).T
+        u_0 = u.coefficients.copy()
+        ssn = SSN(
+            K=K_support,
+            alpha=self.alpha,
+            target=self.target,
+            M=self.M,
+            g=self.g,
+            f=self.f,
+            grad_f=self.grad_f,
+            hess_f=self.hess_f,
+            maximum_iterations=self.ssn_steps,
+            log_results=log_results,
+        )
+        ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
+        del ssn, K_support
+        u_plus = Measure(
+            support=u.support[ssn_solution != 0].copy(),
+            coefficients=ssn_solution[ssn_solution != 0].copy(),
+        )
+        candidates = [u_plus, u]
+        values = [self.j(u_) for u_ in candidates]
+        best_value = np.argmin(values)
+        u_plus = candidates[best_value].copy()
+        return u_plus
+
+    def finite_dimensional_step_rkhs(
+        self, u: Measure, log_results: bool = True
+    ) -> Measure:
+        support = u.support.flatten()
+        diff_support = np.subtract.outer(support, support)
+        hessian = self.k_tilde_sigma(diff_support)
+        diff_X = np.subtract.outer(self.X, support)
+        target_part = self.k_tilde(diff_X)
+        finite_j = (
+            lambda weights: 0.5 * weights.T @ hessian @ weights
+            - np.sum(target_part @ weights) / len(self.X)
+            + self.alpha * np.linalg.norm(weights, ord=1)
+            + 1
+        )
+        local_p = (
+            lambda weights: np.sum(target_part, axis=0) / len(self.X)
+            - hessian @ weights
+        )
+        u_0 = u.coefficients.copy()
+        ssn = SSN_RKHS(
+            alpha=self.alpha,
+            M=self.M,
+            g=self.g,
+            p=local_p,
+            hessian=hessian,
+            j=finite_j,
+            maximum_iterations=self.ssn_steps,
+            log_results=log_results,
+        )
+        ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
+        del ssn
+        u_plus = Measure(
+            support=u.support[ssn_solution != 0].copy(),
+            coefficients=ssn_solution[ssn_solution != 0].copy(),
+        )
+        candidates = [u_plus, u]
+        values = [self.j(u_) for u_ in candidates]
+        best_value = np.argmin(values)
+        u_plus = candidates[best_value].copy()
+        return u_plus
+
+    def local_merging(self, u: Measure) -> tuple:
+        if not len(u.coefficients):
+            return np.array([[]]), u, []
+        p_u = self.p(u)
+        p_norm = lambda x: np.abs(p_u(x))
+        sorting_indices = np.argsort(p_norm(u.support))[::-1]
+        full_set = u.support.copy()[sorting_indices]
+        full_coefs = u.coefficients.copy()[sorting_indices]
+        merged = np.array([False] * len(full_set), dtype=bool)
+        cluster_points = []
+        cluster_coefs = []
+        for i, point in enumerate(full_set):
+            if not merged[i]:
+                local_distances = np.linalg.norm(full_set[~merged] - point, axis=1)
+                cluster_indices = local_distances <= 2 * self.R
+                cluster_points.append(point)
+                cluster_coefs.append(np.sum(full_coefs[~merged][cluster_indices]))
+                merged[~merged] |= cluster_indices
+        if len(cluster_coefs) == len(u.coefficients):
+            # No merging has happened
+            return u.to_matrix(), u
+        else:
+            u_plus = Measure(support=cluster_points, coefficients=cluster_coefs)
+            return u_plus.to_matrix(), u_plus
+
+    def lgcg_step(
+        self,
+        u: Measure,
+        k: int,
+        sampling: str,
+        mode: str,
+        epsilon: float,
+        q_u: float,
+        p_u: Callable,
+        temperature: float,
+        log_results: bool = True,
+    ) -> tuple:
+        global_search = GlobalSearch(
+            Omega=self.Omega,
+            M=self.M,
+            global_search_resolution=self.global_search_resolution,
+            alpha=self.alpha,
+            len_target=len(self.target) if len(self.target) else 100,
+            grad_p=self.grad_p,
+            hess_p=self.hess_p,
+            mode=sampling,
+            newton_tolerance=self.newton_tolerance,
+            Omega_type=self.Omega_type,
+            simple_batch=self.simple_batch,
+            grad_batch=self.grad_batch,
+            sample_size=self.sample_size,
+            sampling_probability=self.sampling_probability,
+            search_method=self.search_method,
+            log_results=log_results,
+        )
+        best_val, found_points, success = global_search.solve(
+            u, epsilon, q_u, p_u, temperature
+        )
+        del global_search
+        if mode == "lazy" and not success:
+            epsilon /= 2
+        phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        if phi_val > q_u:
+            v = Measure(
+                support=found_points, coefficients=self.M * np.sign(p_u(found_points))
+            )
+        else:
+            v = Measure()
+        eta = 4 / (k + 5)
+        u_plus = u * (1 - eta) + v * eta
+        return u_plus, success, epsilon, phi_val
+
+    def newton_step(
+        self,
+        params: np.ndarray,
+    ) -> tuple:
+        grad_j_z = self.grad_j(params)
+        hess_j_z = self.hess_j(params)
+        params_new = np.empty_like(params)
+        try:
+            update_direction = np.linalg.solve(hess_j_z, -grad_j_z)
+        except np.linalg.LinAlgError:
+            logging.warning("Newton update not possible")
+            update_direction = np.zeros_like(params)
+        params_new = params + update_direction
+        return params_new
+
+    def solve(
+        self,
+        tol: float,
+        sampling: str = "stochastic",
+        u_0: Measure = Measure(),
+        mode: str = "stochastic_adaptive",
+        inner_mode: str = "trust_region",
+        temperature: float = 1.0,
+        log_results: bool = True,
+    ) -> tuple:
+        self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
+        epsilon = max(1, 0.5 * self.j(u_0))
+        k = 0
+        initial_time = time.perf_counter()
+        times = [time.perf_counter() - initial_time]
+        supports = [0]
+        objective_values = [self.j(u_0)]
+        u = u_0.copy()
+        phi_val = tol + 1
+        loss_values = []
+        us = []
+        while phi_val > tol:
+            success = "N/A"
+            u = self.finite_dimensional_step(
+                u,
+                log_results,
+            )
+            p_u = self.p(u)
+            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+            u, success, epsilon, phi_val = self.lgcg_step(
+                u=u,
+                k=k,
+                sampling=sampling,
+                mode=mode,
+                epsilon=epsilon,
+                q_u=q_u,
+                p_u=p_u,
+                temperature=temperature,
+                log_results=log_results,
+            )
+            u_coef = self.finite_dimensional_step(
+                u,
+                log_results,
+            )
+            self.M = float(self.j(u_coef) / self.alpha)
+            parameters, u_lm = self.local_merging(u_coef)
+            full_parameters = parameters.flatten()
+            if log_results:
+                e_vals = np.linalg.eigvals(self.hess_f_N(full_parameters))
+                logging.info(
+                    f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
+                )
+
+            if len(u_lm.coefficients):
+                full_parameters_new = self.newton_step(
+                    k=k,
+                    params=full_parameters,
+                    support=len(u_lm.support),
+                    mode=inner_mode,
+                    log_results=log_results,
+                )
+                parameters = full_parameters_new.reshape(parameters.shape)
+                u_newton = Measure(matrix=parameters)
+            all_iterates = [
+                u_newton,
+                u_coef,
+                u_lm,
+            ]
+            iterate_values = [self.j(iterate) for iterate in all_iterates]
+            choice_index = np.nanargmin(iterate_values)
+            u = all_iterates[choice_index].copy()
+
+            times.append(time.perf_counter() - initial_time)
+            supports.append(len(u.support))
+            objective_values.append(self.j(u))
+            if self.f:
+                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
+            else:
+                loss_values.append(None)
+            us.append(u)
+            if log_results:
+                logging.info(
+                    f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                )
+                logging.info(
+                    "============================================================================================="
+                )
+            k += 1
+
+        logging.info(
+            f"NLGCG converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+        )
+
+        return u, times, supports, objective_values, loss_values, us

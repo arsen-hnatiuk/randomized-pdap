@@ -13,7 +13,7 @@ logging.basicConfig(
 
 
 class RPDAP:
-    # An implementation of the stochastic Omega sampling approach to finite RPDAP
+    # An implementation of the randomized Omega sampling approach to finite RPDAP
 
     def __init__(
         self,
@@ -217,13 +217,13 @@ class RPDAP:
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         k = 0
-        initial_time = time.time()
+        initial_time = time.perf_counter()
         times = []
         supports = []
         objective_values = []
         loss_values = []
         us = []
-        while phi_val > tol and (time.time() - initial_time) < max_time:
+        while phi_val > tol and (time.perf_counter() - initial_time) < max_time:
             if len(u_plus.coefficients):
                 u = self.finite_dimensional_step(u_plus, log_results)
                 p_u = self.p(u)
@@ -243,7 +243,7 @@ class RPDAP:
             )
 
             # Update metrics
-            times.append(time.time() - initial_time)
+            times.append(time.perf_counter() - initial_time)
             supports.append(len(u.coefficients))
             objective_values.append(self.j(u))
             if self.f:
