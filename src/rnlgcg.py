@@ -12,20 +12,17 @@ logging.basicConfig(
 )
 
 
-class NLGCG:
+class RNLGCG:
     def __init__(
         self,
         target: np.ndarray,
         kernel: Callable,
         g: Callable,  # Penalty function
         f: Callable,  # Diligence function
-        f_N: Callable,  # Parameterized diligence function
         grad_f: Callable,
         hess_f: Callable,
-        grad_f_N: Callable,
         hess_f_N: Callable,
         j: Callable,  # Objective
-        j_N: Callable,  # parameterized objective
         p: Callable,  # Dual variable
         grad_p: Callable,
         hess_p: Callable,
@@ -33,8 +30,6 @@ class NLGCG:
         alpha: float,
         Omega: np.ndarray,
         global_search_resolution: int,  # Only for deterministic grid in global search
-        constant_dim: int,
-        kernel_dim: int,
         R: float,
         problem: str = "euclidean",
         Omega_type: str = "euclidean",
@@ -55,14 +50,11 @@ class NLGCG:
         self.alpha = alpha
         self.g = g
         self.f = f
-        self.f_N = f_N
         self.grad_f = grad_f
         self.hess_f = hess_f
-        self.grad_f_N = grad_f_N
         self.hess_f_N = hess_f_N
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.j = j
-        self.j_N = j_N
         self.u_0 = Measure()
         self.M_0 = float(
             min(M, self.j(self.u_0) / self.alpha)
@@ -71,8 +63,6 @@ class NLGCG:
         self.R = R
         self.global_search_resolution = global_search_resolution
         self.grad_j_N = grad_j_N
-        self.constant_dim = constant_dim
-        self.kernel_dim = kernel_dim
         self.machine_precision = 1e-12
         self.ssn_steps = ssn_steps
         self.newton_tolerance = newton_tolerance
@@ -157,9 +147,21 @@ class NLGCG:
         u_plus = candidates[best_value].copy()
         return u_plus
 
-    def local_merging(self, u: Measure) -> tuple:
+    def project_into_domain(self, x: np.ndarray) -> np.ndarray:
+        # Project an array into domain, parallelized
+        x = np.array(x).copy()
+        if self.Omega_type == "sphere":
+            norms = np.linalg.norm(x, axis=1)
+            x = np.divide(x, norms.reshape(-1, 1))
+        else:
+            for i, bounds in zip(range(x.shape[1]), self.Omega):
+                column = x[:, i].copy()
+                x[:, i] = np.clip(column, bounds[0], bounds[1])
+        return x
+
+    def local_merging(self, u: Measure) -> Measure:
         if not len(u.coefficients):
-            return np.array([[]]), u, []
+            return u
         p_u = self.p(u)
         p_norm = lambda x: np.abs(p_u(x))
         sorting_indices = np.argsort(p_norm(u.support))[::-1]
@@ -177,10 +179,10 @@ class NLGCG:
                 merged[~merged] |= cluster_indices
         if len(cluster_coefs) == len(u.coefficients):
             # No merging has happened
-            return u.to_matrix(), u
+            return u
         else:
             u_plus = Measure(support=cluster_points, coefficients=cluster_coefs)
-            return u_plus.to_matrix(), u_plus
+            return u_plus
 
     def lgcg_step(
         self,
@@ -231,18 +233,29 @@ class NLGCG:
 
     def newton_step(
         self,
-        params: np.ndarray,
+        coefficients: np.ndarray,
+        positions: np.ndarray,
     ) -> tuple:
-        grad_j_z = self.grad_j(params)
-        hess_j_z = self.hess_j(params)
-        params_new = np.empty_like(params)
+        grad_j_z = self.grad_j_N(coefficients, positions)
+        hess_j_z = self.hess_f_N(coefficients, positions)
+        positions_new = np.empty_like(positions)
+        coefficients_new = np.empty_like(coefficients)
         try:
             update_direction = np.linalg.solve(hess_j_z, -grad_j_z)
         except np.linalg.LinAlgError:
             logging.warning("Newton update not possible")
-            update_direction = np.zeros_like(params)
-        params_new = params + update_direction
-        return params_new
+            update_direction = np.zeros_like(grad_j_z)
+        # Transform vector into tuples
+        coefficients_new = coefficients + update_direction[-len(coefficients) :]
+        for i, position in enumerate(positions):
+            new_position = position + (
+                update_direction[
+                    i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
+                ]
+            )
+            positions_new[i] = new_position.copy()
+        positions_new = self.project_into_domain(positions_new)
+        return positions_new, coefficients_new
 
     def solve(
         self,
@@ -267,10 +280,11 @@ class NLGCG:
         us = []
         while phi_val > tol:
             success = "N/A"
-            u = self.finite_dimensional_step(
-                u,
-                log_results,
-            )
+            if len(u.coefficients):
+                u = self.finite_dimensional_step(
+                    u,
+                    log_results,
+                )
             p_u = self.p(u)
             q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
             u, success, epsilon, phi_val = self.lgcg_step(
@@ -289,24 +303,28 @@ class NLGCG:
                 log_results,
             )
             self.M = float(self.j(u_coef) / self.alpha)
-            parameters, u_lm = self.local_merging(u_coef)
-            full_parameters = parameters.flatten()
-            if log_results:
-                e_vals = np.linalg.eigvals(self.hess_f_N(full_parameters))
-                logging.info(
-                    f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
-                )
-
+            u_lm = self.local_merging(u_coef)
             if len(u_lm.coefficients):
-                full_parameters_new = self.newton_step(
-                    k=k,
-                    params=full_parameters,
-                    support=len(u_lm.support),
-                    mode=inner_mode,
-                    log_results=log_results,
-                )
-                parameters = full_parameters_new.reshape(parameters.shape)
-                u_newton = Measure(matrix=parameters)
+                coefficients = u_lm.coefficients
+                positions = u_lm.support
+                if log_results:
+                    e_vals = np.linalg.eigvals(self.hess_f_N(coefficients, positions))
+                    logging.info(
+                        f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
+                    )
+                for _ in range(10):
+                    positions_new, coefficients_new = self.newton_step(
+                        positions=positions, coefficients=coefficients
+                    )
+                    u_newton = Measure(support=positions, coefficients=coefficients)
+                    positions = positions_new.copy()
+                    coefficients = coefficients_new.copy()
+                    if log_results:
+                        logging.info(
+                            f"{k}: Newton step {_+1}: objective: {self.j(u_newton)}"
+                        )
+            else:
+                u_newton = u_lm.copy()
             all_iterates = [
                 u_newton,
                 u_coef,
@@ -316,6 +334,7 @@ class NLGCG:
             choice_index = np.nanargmin(iterate_values)
             u = all_iterates[choice_index].copy()
 
+            # Update metrics
             times.append(time.perf_counter() - initial_time)
             supports.append(len(u.support))
             objective_values.append(self.j(u))
@@ -324,6 +343,7 @@ class NLGCG:
             else:
                 loss_values.append(None)
             us.append(u)
+
             if log_results:
                 logging.info(
                     f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
@@ -332,9 +352,9 @@ class NLGCG:
                     "============================================================================================="
                 )
             k += 1
-
-        logging.info(
-            f"NLGCG converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
-        )
+        if log_results:
+            logging.info(
+                f"NLGCG converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+            )
 
         return u, times, supports, objective_values, loss_values, us
