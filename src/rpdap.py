@@ -262,6 +262,6 @@ class RPDAP:
             k += 1
         if log_results:
             logging.info(
-                f"Algorithm converged in {k} iterations to tolerance {tol:.3E} with final sparsity of {len(u.coefficients)}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
         return u, times, supports, objective_values, loss_values, us

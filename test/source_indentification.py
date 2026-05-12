@@ -1,5 +1,4 @@
 import numpy as np
-import os
 import sys
 import logging
 import matplotlib.pyplot as plt
@@ -13,6 +12,7 @@ if src_path not in sys.path:
     sys.path.append(str(src_path))
 from lib.measure import Measure
 from rpdap import RPDAP
+from rnlgcg import RNLGCG
 
 results_dir = Path("results/source_identification")
 results_dir.mkdir(parents=True, exist_ok=True)
@@ -135,6 +135,59 @@ def hess_p(u):
     return lambda x: np.tensordot(hess_kernel(x), inner, axes=([1, 0]))
 
 
+def grad_j_N(coefs, positions):
+    K_matrix = kernel(positions)
+    grad_F = (K_matrix.T @ coefs).flatten() - target
+    nabla_x = coefs.reshape(-1, 1) * np.tensordot(
+        grad_kernel(positions), grad_F, axes=([1, 0])
+    )
+    nabla_u = np.dot(K_matrix, grad_F) + alpha * np.sign(coefs)
+    return np.append(nabla_x.flatten(), nabla_u, axis=0).flatten()
+
+
+def hess_f_N(coefs, positions):
+    kappa_values = kernel(positions)
+    grad_kappa_values = grad_kernel(positions)
+    hess_kappa_values = hess_kernel(positions)
+    matrix_dimension = len(positions) * Omega.shape[0] + len(coefs)
+    hesse_matrix = np.zeros((matrix_dimension, matrix_dimension))
+    step = Omega.shape[0]
+    coefs_delay = step * len(positions)
+    inner = (kappa_values.T @ coefs).flatten() - target
+    for i in range(len(positions)):
+        # nabla_{x_i,x_j}
+        for j in range(len(positions)):
+            if j < i:
+                continue
+            block = (
+                coefs[i]
+                * coefs[j]
+                * np.matmul(grad_kappa_values[i].T, grad_kappa_values[j])
+            )
+            if i == j:
+                block += coefs[i] * np.tensordot(
+                    hess_kappa_values[i], inner, axes=([0, 0])
+                )
+            hesse_matrix[i * step : (i + 1) * step, j * step : (j + 1) * step] = block
+            hesse_matrix[j * step : (j + 1) * step, i * step : (i + 1) * step] = block.T
+        # nabla_{x_i,u_j}
+        for j in range(len(coefs)):
+            block = coefs[i] * np.matmul(grad_kappa_values[i].T, kappa_values[j])
+            if i == j:
+                block += np.matmul(grad_kappa_values[i].T, inner)
+            hesse_matrix[i * step : (i + 1) * step, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, i * step : (i + 1) * step] = block.T
+    for i in range(len(coefs)):
+        # nabla_{u_i,u_j}
+        for j in range(len(coefs)):
+            if j < i:
+                continue
+            block = np.dot(kappa_values[i], kappa_values[j])
+            hesse_matrix[coefs_delay + i, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, coefs_delay + i] = block
+    return hesse_matrix
+
+
 def adapt_time(times, residuals, frame=100, resolution=1):
     to_return = []
     last_pos = 0
@@ -170,7 +223,7 @@ def bring_to_same_length(arrays):
 
 
 def experiment():
-    exp = RPDAP(
+    exp_rpdap = RPDAP(
         alpha=alpha,
         Omega=Omega,
         target=target,
@@ -183,23 +236,56 @@ def experiment():
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=10,
+        global_search_resolution=50,
         newton_tolerance=1,
     )
-    exp.newton_tolerance = (Omega[0][1] - Omega[0][0]) / exp.global_search_resolution
+    exp_rnlgcg = RNLGCG(
+        target=target,
+        kernel=kernel,
+        g=g,
+        f=f,
+        grad_f=grad_f,
+        hess_f=hess_f,
+        hess_f_N=hess_f_N,
+        j=j,
+        p=p,
+        grad_p=grad_p,
+        hess_p=hess_p,
+        grad_j_N=grad_j_N,
+        alpha=alpha,
+        Omega=Omega,
+        global_search_resolution=50,
+        R=0.1,
+    )
+    exp_rpdap.newton_tolerance = (
+        Omega[0][1] - Omega[0][0]
+    ) / exp_rpdap.global_search_resolution
+    exp_rnlgcg.newton_tolerance = (
+        Omega[0][1] - Omega[0][0]
+    ) / exp_rnlgcg.global_search_resolution
 
     resolution = 0.02
 
     # PDAP
     logging.info(f"Computing PDAP solution")
-    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp.solve(
+    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
         tol=1e-12, sampling="deterministic", mode="exact", log_results=False
     )
 
     # LPDAP
     logging.info(f"Computing LPDAP solution")
-    u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = exp.solve(
-        tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+    u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
+        exp_rpdap.solve(
+            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+        )
+    )
+
+    # NLGCG
+    logging.info(f"Computing NLGCG solution")
+    u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
+        exp_rnlgcg.solve(
+            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+        )
     )
 
     # RPDAP
@@ -208,8 +294,10 @@ def experiment():
     all_times_rpdap = []
     for i in range(10):
         logging.info(f"Computing RPDAP solution {i+1}/10")
-        u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = exp.solve(
-            tol=1e-12, sampling="stochastic", mode="exact", log_results=False
+        u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
+            exp_rpdap.solve(
+                tol=1e-12, sampling="stochastic", mode="exact", log_results=False
+            )
         )
         rpdap_objectives.append(objective_values_rpdap)
         rpdap_supports.append(supports_rpdap)
@@ -226,7 +314,9 @@ def experiment():
     for i in range(10):
         logging.info(f"Computing RLPDAP solution {i+1}/10")
         u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
-            exp.solve(tol=1e-12, sampling="stochastic", mode="lazy", log_results=False)
+            exp_rpdap.solve(
+                tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
+            )
         )
         rlpdap_objectives.append(objective_values_rlpdap)
         rlpdap_supports.append(supports_rlpdap)
@@ -236,13 +326,34 @@ def experiment():
         bring_to_same_length(rlpdap_supports), axis=0
     ) / np.sqrt(10)
 
+    # RNLGCG
+    rnlgcg_supports = []
+    rnlgcg_objectives = []
+    all_times_rnlgcg = []
+    for i in range(10):
+        logging.info(f"Computing RNLGCG solution {i+1}/10")
+        u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
+            exp_rnlgcg.solve(
+                tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
+            )
+        )
+        rnlgcg_objectives.append(objective_values_rnlgcg)
+        rnlgcg_supports.append(supports_rnlgcg)
+        all_times_rnlgcg.append(times_rnlgcg)
+    rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
+    rnlgcg_supports_ste = np.std(
+        bring_to_same_length(rnlgcg_supports), axis=0
+    ) / np.sqrt(10)
+
     optimum = (
         min(
             [
                 objective_values_pdap[-1],
                 objective_values_lpdap[-1],
+                objective_values_rnlgcg[-1],
                 min([obj[-1] for obj in rpdap_objectives]),
                 min([obj[-1] for obj in rlpdap_objectives]),
+                min([obj[-1] for obj in rnlgcg_objectives]),
             ]
         )
         - 1e-13
@@ -257,6 +368,12 @@ def experiment():
     residuals_lpdap = adapt_time(
         times_lpdap,
         [obj - optimum for obj in objective_values_lpdap],
+        frame=5,
+        resolution=resolution,
+    )
+    residuals_nlgcg = adapt_time(
+        times_nlgcg,
+        [obj - optimum for obj in objective_values_nlgcg],
         frame=5,
         resolution=resolution,
     )
@@ -282,39 +399,45 @@ def experiment():
     ) / np.sqrt(
         10
     )  # standard error
+    rnlgcg_residuals = []
+    for times, obj in zip(all_times_rnlgcg, rnlgcg_objectives):
+        rnlgcg_residuals.append(
+            adapt_time(times, obj - optimum, frame=5, resolution=resolution)
+        )
+    rnlgcg_residuals_mean = np.mean(bring_to_same_length(rnlgcg_residuals), axis=0)
+    rnlgcg_residuals_ste = np.std(
+        bring_to_same_length(rnlgcg_residuals), axis=0
+    ) / np.sqrt(
+        10
+    )  # standard error
 
     logging.getLogger().setLevel(logging.WARNING)  # Supress logging
 
     # Plot residuals
     fig, ax = plt.subplots(figsize=(7, 5))
-    names = ["PDAP", "LPDAP", "RPDAP", "RLPDAP"]
-    styles = ["-", "-.", "--", ":"]
-    for array, name, style in zip(
-        [residuals_pdap, residuals_lpdap, rpdap_residuals_mean, rlpdap_residuals_mean],
+    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
+    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "green", "green", "blue", "blue"]
+    for array, name, style, color in zip(
+        [
+            residuals_pdap,
+            rpdap_residuals_mean,
+            residuals_lpdap,
+            rlpdap_residuals_mean,
+            residuals_nlgcg,
+            rnlgcg_residuals_mean,
+        ],
         names,
         styles,
+        colors,
     ):
-        ax.semilogy(np.arange(len(array)) * resolution, array, style, label=name)
-    ax.fill(
-        np.hstack(
-            (
-                np.arange(len(rlpdap_residuals_mean)) * resolution,
-                np.arange(len(rlpdap_residuals_mean))[::-1] * resolution,
-            )
-        ),
-        np.hstack(
-            (
-                np.maximum(
-                    np.array(rlpdap_residuals_mean) - np.array(rlpdap_residuals_ste),
-                    1e-13,
-                ),
-                np.array(rlpdap_residuals_mean)[::-1]
-                + np.array(rlpdap_residuals_ste)[::-1],
-            )
-        ),
-        "red",
-        alpha=0.3,
-    )
+        ax.semilogy(
+            np.arange(len(array)) * resolution,
+            array,
+            linestyle=style,
+            label=name,
+            c=color,
+        )
     ax.fill(
         np.hstack(
             (
@@ -332,7 +455,47 @@ def experiment():
                 + np.array(rpdap_residuals_ste)[::-1],
             )
         ),
+        "red",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(rlpdap_residuals_mean)) * resolution,
+                np.arange(len(rlpdap_residuals_mean))[::-1] * resolution,
+            )
+        ),
+        np.hstack(
+            (
+                np.maximum(
+                    np.array(rlpdap_residuals_mean) - np.array(rlpdap_residuals_ste),
+                    1e-13,
+                ),
+                np.array(rlpdap_residuals_mean)[::-1]
+                + np.array(rlpdap_residuals_ste)[::-1],
+            )
+        ),
         "green",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(rnlgcg_residuals_mean)) * resolution,
+                np.arange(len(rnlgcg_residuals_mean))[::-1] * resolution,
+            )
+        ),
+        np.hstack(
+            (
+                np.maximum(
+                    np.array(rnlgcg_residuals_mean) - np.array(rnlgcg_residuals_ste),
+                    1e-13,
+                ),
+                np.array(rnlgcg_residuals_mean)[::-1]
+                + np.array(rnlgcg_residuals_ste)[::-1],
+            )
+        ),
+        "blue",
         alpha=0.3,
     )
     plt.ylabel("Objective residual")
@@ -345,36 +508,23 @@ def experiment():
 
     # Plot supports
     fig, ax = plt.subplots(figsize=(7, 5))
-    names = ["PDAP", "LPDAP", "RPDAP", "RLPDAP"]
-    styles = ["-", "-.", "--", ":"]
-    for array, name, style in zip(
+    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
+    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "green", "green", "blue", "blue"]
+    for array, name, style, color in zip(
         [
             supports_pdap,
-            supports_lpdap,
             rpdap_supports_mean,
+            supports_lpdap,
             rlpdap_supports_mean,
+            supports_nlgcg,
+            rnlgcg_supports_mean,
         ],
         names,
         styles,
+        colors,
     ):
-        ax.plot(np.arange(len(array)), array, style, label=name)
-    ax.fill(
-        np.hstack(
-            (
-                np.arange(len(rlpdap_supports_mean)),
-                np.arange(len(rlpdap_supports_mean))[::-1],
-            )
-        ),
-        np.hstack(
-            (
-                np.array(rlpdap_supports_mean) - np.array(rlpdap_supports_ste),
-                np.array(rlpdap_supports_mean)[::-1]
-                + np.array(rlpdap_supports_ste)[::-1],
-            )
-        ),
-        "red",
-        alpha=0.3,
-    )
+        ax.plot(np.arange(len(array)), array, linestyle=style, label=name, c=color)
     ax.fill(
         np.hstack(
             (
@@ -389,7 +539,41 @@ def experiment():
                 + np.array(rpdap_supports_ste)[::-1],
             )
         ),
+        "red",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(rlpdap_supports_mean)),
+                np.arange(len(rlpdap_supports_mean))[::-1],
+            )
+        ),
+        np.hstack(
+            (
+                np.array(rlpdap_supports_mean) - np.array(rlpdap_supports_ste),
+                np.array(rlpdap_supports_mean)[::-1]
+                + np.array(rlpdap_supports_ste)[::-1],
+            )
+        ),
         "green",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(rnlgcg_supports_mean)),
+                np.arange(len(rnlgcg_supports_mean))[::-1],
+            )
+        ),
+        np.hstack(
+            (
+                np.array(rnlgcg_supports_mean) - np.array(rnlgcg_supports_ste),
+                np.array(rnlgcg_supports_mean)[::-1]
+                + np.array(rnlgcg_supports_ste)[::-1],
+            )
+        ),
+        "blue",
         alpha=0.3,
     )
     plt.ylabel("Support points")

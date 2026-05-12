@@ -382,25 +382,28 @@ def experiment():
 
     # Plot residuals
     fig, ax = plt.subplots(figsize=(5, 5))
-    names = ["PDAP", "LPDAP", "NLGCG", "RPDAP", "RLPDAP", "RNLGCG"]
-    styles = ["-", "--", "-.", ":", (0, (5, 10)), (0, (3, 5, 1, 5))]
-    colors = ["red", "green", "blue", "red", "green", "blue"]
+    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
+    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "green", "green", "blue", "blue"]
     for array, name, style, color in zip(
         [
             residuals_pdap,
-            residuals_lpdap,
-            residuals_nlgcg,
             rpdap_residuals_mean,
+            residuals_lpdap,
             rlpdap_residuals_mean,
+            residuals_nlgcg,
             rnlgcg_residuals_mean,
         ],
         names,
         styles,
         colors,
     ):
-        logging.error(name)
         ax.semilogy(
-            np.arange(len(array)) * resolution, array, style, label=name, c=color
+            np.arange(len(array)) * resolution,
+            array,
+            linestyle=style,
+            label=name,
+            c=color,
         )
     ax.fill(
         np.hstack(
@@ -472,23 +475,23 @@ def experiment():
 
     # Plot supports
     fig, ax = plt.subplots(figsize=(5, 5))
-    names = ["PDAP", "LPDAP", "NLGCG", "RPDAP", "RLPDAP", "RNLGCG"]
-    styles = ["-", "--", "-.", ":", (0, (5, 10)), (0, (3, 5, 1, 5))]
-    colors = ["red", "green", "blue", "red", "green", "blue"]
+    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
+    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "green", "green", "blue", "blue"]
     for array, name, style, color in zip(
         [
             supports_pdap,
-            supports_lpdap,
-            supports_nlgcg,
             rpdap_supports_mean,
+            supports_lpdap,
             rlpdap_supports_mean,
+            supports_nlgcg,
             rnlgcg_supports_mean,
         ],
         names,
         styles,
         colors,
     ):
-        ax.plot(np.arange(len(array)), array, style, label=name, c=color)
+        ax.plot(np.arange(len(array)), array, linestyle=style, label=name, c=color)
     ax.fill(
         np.hstack(
             (

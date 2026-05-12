@@ -3,6 +3,7 @@ import sys
 import logging
 import matplotlib.pyplot as plt
 from pathlib import Path
+from typing import Callable
 
 module_path = Path(__file__).resolve().parent.parent
 if module_path not in sys.path:
@@ -128,6 +129,143 @@ def j(u: Measure) -> float:
     target_part = np.sum(k_tilde(diff_X) @ weights) / len(X)
     reg_part = alpha * np.linalg.norm(weights, ord=1)
     return matrix_part - target_part + reg_part + 1
+
+
+def j_alternative(u: Measure) -> float:
+    support = u.support.flatten()
+    weights = u.coefficients
+    matrix_part = 0.5 * weights.T @ diff_matrix(k_tilde_sigma, support) @ weights
+    target_part = t_vector(k_tilde, support) @ weights
+    reg_part = alpha * np.linalg.norm(weights, ord=1)
+    return matrix_part - target_part + reg_part + 1
+
+
+def diff_matrix(fct: Callable, a: np.ndarray):
+    return fct(np.subtract.outer(a, a))
+
+
+def diff_matrix_gradient(grad_fct: Callable, a: np.ndarray):
+    # gradient wrt a of a len(a)xlen(a) difference matrix fct(np.subtract.outer(a))
+    to_return = np.zeros((len(a), len(a), len(a)))
+    grad_values = diff_matrix(grad_fct, a)
+    for i in range(len(a)):
+        for j in range(len(a)):
+            local_grad = np.zeros(len(a))
+            if i == j:
+                local_grad[i] = grad_values[i, i]
+            elif i < j:
+                local_grad[i] = grad_values[i, j]
+                local_grad[j] = -grad_values[i, j]
+            else:
+                local_grad[i] = -grad_values[i, j]
+                local_grad[j] = grad_values[i, j]
+            to_return[i, j] = local_grad
+    return to_return
+
+
+def diff_matrix_hessian(hess_fct: Callable, a: np.ndarray):
+    # Hessian wrt a of a len(a)xlen(a) difference matrix fct(np.subtract.outer(a))
+    to_return = np.zeros((len(a), len(a), len(a), len(a)))
+    hess_values = diff_matrix(hess_fct, a)
+    for i in range(len(a)):
+        for j in range(len(a)):
+            local_hess = np.zeros((len(a), len(a)))
+            if i == j:
+                local_hess[i, i] = hess_values[i, i]
+            else:
+                local_hess[i, i] = hess_values[i, j]
+                local_hess[j, j] = hess_values[i, j]
+                local_hess[i, j] = -hess_values[i, j]
+                local_hess[j, i] = -hess_values[i, j]
+            to_return[i, j] = local_hess
+    return to_return
+
+
+def t_vector(fct: Callable, a: np.ndarray):
+    return np.sum(fct(np.subtract.outer(X, a)), axis=0) / len(X)
+
+
+def t_vector_gradient(grad_fct: Callable, a: np.ndarray):
+    # gradient wrt a of t_vector
+    to_return = np.zeros((len(a), len(a)))
+    grad_values = t_vector(grad_fct, a)
+    for i in range(len(a)):
+        local_grad = np.zeros(len(a))
+        local_grad[i] = -grad_values[i]
+        to_return[i] = local_grad
+    return to_return
+
+
+def t_vector_hessian(hess_fct: Callable, a: np.ndarray):
+    # Hessian wrt a of t_vector
+    to_return = np.zeros((len(a), len(a), len(a)))
+    hess_values = t_vector(hess_fct, a)
+    for i in range(len(a)):
+        local_hess = np.zeros((len(a), len(a)))
+        local_hess[i, i] = hess_values[i]
+        to_return[i] = local_hess
+    return to_return
+
+
+def grad_j_N(coefs, positions):
+    support = positions.flatten()
+    nabla_u = (
+        diff_matrix(k_tilde_sigma, support) @ coefs
+        - t_vector(k_tilde, support)
+        + alpha * np.sign(coefs)
+    )
+    nabla_x = (
+        0.5
+        * np.tensordot(
+            diff_matrix_gradient(grad_k_tilde_sigma, support), coefs, axes=([1], [0])
+        )
+        @ coefs
+        - t_vector_gradient(grad_k_tilde, support).T @ coefs
+    )
+    return np.append(nabla_x.flatten(), nabla_u, axis=0).flatten()
+
+
+def hess_f_N(coefs, positions):
+    kappa_values = kernel(positions)
+    grad_kappa_values = grad_kernel(positions)
+    hess_kappa_values = hess_kernel(positions)
+    matrix_dimension = len(positions) * Omega.shape[0] + len(coefs)
+    hesse_matrix = np.zeros((matrix_dimension, matrix_dimension))
+    step = Omega.shape[0]
+    coefs_delay = step * len(positions)
+    inner = (kappa_values.T @ coefs).flatten() - target
+    for i in range(len(positions)):
+        # nabla_{x_i,x_j}
+        for j in range(len(positions)):
+            if j < i:
+                continue
+            block = (
+                coefs[i]
+                * coefs[j]
+                * np.matmul(grad_kappa_values[i].T, grad_kappa_values[j])
+            )
+            if i == j:
+                block += coefs[i] * np.tensordot(
+                    hess_kappa_values[i], inner, axes=([0, 0])
+                )
+            hesse_matrix[i * step : (i + 1) * step, j * step : (j + 1) * step] = block
+            hesse_matrix[j * step : (j + 1) * step, i * step : (i + 1) * step] = block.T
+        # nabla_{x_i,u_j}
+        for j in range(len(coefs)):
+            block = coefs[i] * np.matmul(grad_kappa_values[i].T, kappa_values[j])
+            if i == j:
+                block += np.matmul(grad_kappa_values[i].T, inner)
+            hesse_matrix[i * step : (i + 1) * step, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, i * step : (i + 1) * step] = block.T
+    for i in range(len(coefs)):
+        # nabla_{u_i,u_j}
+        for j in range(len(coefs)):
+            if j < i:
+                continue
+            block = np.dot(kappa_values[i], kappa_values[j])
+            hesse_matrix[coefs_delay + i, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, coefs_delay + i] = block
+    return hesse_matrix
 
 
 g = lambda u: alpha * np.linalg.norm(u, ord=1)

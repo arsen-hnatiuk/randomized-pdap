@@ -354,7 +354,6 @@ class RNLGCG:
             k += 1
         if log_results:
             logging.info(
-                f"NLGCG converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
-
         return u, times, supports, objective_values, loss_values, us
