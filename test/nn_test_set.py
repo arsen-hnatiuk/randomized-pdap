@@ -15,6 +15,7 @@ src_path = (module_path / "src").resolve()
 if src_path not in sys.path:
     sys.path.append(str(src_path))
 from rpdap import RPDAP
+from rnlgcg import RNLGCG
 
 results_dir = Path("results/nn_test_set")
 results_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +79,10 @@ def grad_kernel(x):
     return chain_rule  # shape (len(x), len(observations), Omega.shape[0])
 
 
+def hess_kernel(x):
+    return np.zeros((len(x), len(observations_bias), Omega.shape[0], Omega.shape[0]))
+
+
 g = lambda u: alpha * np.linalg.norm(u, ord=1)
 f = lambda y: 0.5 * (np.linalg.norm(y - target) ** 2) / len(target)
 test_f = lambda y: 0.5 * (np.linalg.norm(y - target_test) ** 2) / len(target_test)
@@ -109,6 +114,66 @@ def grad_p_sphere(u):
 
 def hess_p_sphere(u):
     return None
+
+
+def grad_j_N(coefs, positions):
+    K_matrix = kernel(positions)
+    grad_F = ((K_matrix.T @ coefs).flatten() - target) / len(target)
+    nabla_x = coefs.reshape(-1, 1) * np.tensordot(
+        grad_kernel(positions), grad_F, axes=([1, 0])
+    )
+    projected_nabla_x = np.zeros_like(positions)
+    for i, (position, grad) in enumerate(
+        zip(positions, nabla_x.reshape(positions.shape))
+    ):
+        # Project onto the tangent space of the sphere
+        projection = np.eye(len(position)) - np.outer(position, position)
+        projected_nabla_x[i] = projection @ grad
+    nabla_u = np.dot(K_matrix, grad_F) + alpha * np.sign(coefs)
+    return np.append(nabla_x.flatten(), nabla_u, axis=0).flatten()
+
+
+def hess_f_N(coefs, positions):
+    kappa_values = kernel(positions)
+    grad_kappa_values = grad_kernel(positions)
+    hess_kappa_values = hess_kernel(positions)
+    matrix_dimension = len(positions) * Omega.shape[0] + len(coefs)
+    hesse_matrix = np.zeros((matrix_dimension, matrix_dimension))
+    step = Omega.shape[0]
+    coefs_delay = step * len(positions)
+    inner = (kappa_values.T @ coefs).flatten() - target
+    for i in range(len(positions)):
+        # nabla_{x_i,x_j}
+        for j in range(len(positions)):
+            if j < i:
+                continue
+            block = (
+                coefs[i]
+                * coefs[j]
+                * np.matmul(grad_kappa_values[i].T, grad_kappa_values[j])
+            )
+            if i == j:
+                block += coefs[i] * np.tensordot(
+                    hess_kappa_values[i], inner, axes=([0, 0])
+                )
+            hesse_matrix[i * step : (i + 1) * step, j * step : (j + 1) * step] = block
+            hesse_matrix[j * step : (j + 1) * step, i * step : (i + 1) * step] = block.T
+        # nabla_{x_i,u_j}
+        for j in range(len(coefs)):
+            block = coefs[i] * np.matmul(grad_kappa_values[i].T, kappa_values[j])
+            if i == j:
+                block += np.matmul(grad_kappa_values[i].T, inner)
+            hesse_matrix[i * step : (i + 1) * step, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, i * step : (i + 1) * step] = block.T
+    for i in range(len(coefs)):
+        # nabla_{u_i,u_j}
+        for j in range(len(coefs)):
+            if j < i:
+                continue
+            block = np.dot(kappa_values[i], kappa_values[j])
+            hesse_matrix[coefs_delay + i, coefs_delay + j] = block
+            hesse_matrix[coefs_delay + j, coefs_delay + i] = block
+    return hesse_matrix
 
 
 def adapt_time(times, residuals, frame=100, resolution=1):
@@ -146,7 +211,7 @@ def bring_to_same_length(arrays):
 
 
 def experiment():
-    exp = RPDAP(
+    exp_rpdap = RPDAP(
         alpha=alpha,
         Omega=Omega,
         Omega_type="sphere",
@@ -161,12 +226,13 @@ def experiment():
         grad_p=grad_p_sphere,
         hess_p=hess_p_sphere,
         global_search_resolution=2,
-        newton_tolerance=1,
         simple_batch=15000,
         grad_batch=2500,
         search_method="gradient",
     )
-    exp.newton_tolerance = (Omega[0][1] - Omega[0][0]) / exp.global_search_resolution
+    exp_rpdap.newton_tolerance = (
+        Omega[0][1] - Omega[0][0]
+    ) / exp_rpdap.global_search_resolution
 
     resolution = 1
 
@@ -179,7 +245,7 @@ def experiment():
         objective_values_pdap,
         loss_values_pdap,
         us_pdap,
-    ) = exp.solve(
+    ) = exp_rpdap.solve(
         tol=1e-12,
         sampling="deterministic",
         mode="exact",
@@ -201,7 +267,7 @@ def experiment():
         objective_values_lpdap,
         loss_values_lpdap,
         us_lpdap,
-    ) = exp.solve(
+    ) = exp_rpdap.solve(
         tol=1e-12,
         sampling="deterministic",
         mode="lazy",
@@ -227,7 +293,7 @@ def experiment():
             objective_values_rpdap,
             loss_values_rpdap,
             us_rpdap,
-        ) = exp.solve(
+        ) = exp_rpdap.solve(
             tol=1e-12,
             sampling="stochastic",
             mode="exact",
@@ -247,7 +313,7 @@ def experiment():
     )
 
     # RLPDAP
-    exp.sampling_probability = 1 - 1e-16
+    exp_rpdap.sampling_probability = 1 - 1e-16
     rlpdap_supports = []
     rlpdap_test_losses = []
     all_times_rlpdap = []
@@ -260,7 +326,7 @@ def experiment():
             objective_values_rlpdap,
             loss_values_rlpdap,
             us_rlpdap,
-        ) = exp.solve(
+        ) = exp_rpdap.solve(
             tol=1e-12,
             sampling="stochastic",
             mode="lazy",

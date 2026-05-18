@@ -135,6 +135,12 @@ def hess_p(u):
     return lambda x: np.tensordot(hess_kernel(x), inner, axes=([1, 0]))
 
 
+def j_N(coefs, positions):
+    K_matrix = kernel(positions)
+    grad_F = (K_matrix.T @ coefs).flatten() - target
+    return 0.5 * np.linalg.norm(grad_F) ** 2 + alpha * np.linalg.norm(coefs, ord=1)
+
+
 def grad_j_N(coefs, positions):
     K_matrix = kernel(positions)
     grad_F = (K_matrix.T @ coefs).flatten() - target
@@ -236,8 +242,7 @@ def experiment():
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=50,
-        newton_tolerance=1,
+        global_search_resolution=10,
     )
     exp_rnlgcg = RNLGCG(
         target=target,
@@ -248,13 +253,14 @@ def experiment():
         hess_f=hess_f,
         hess_f_N=hess_f_N,
         j=j,
+        j_N=j_N,
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=50,
+        global_search_resolution=10,
         R=0.1,
     )
     exp_rpdap.newton_tolerance = (
@@ -350,7 +356,7 @@ def experiment():
             [
                 objective_values_pdap[-1],
                 objective_values_lpdap[-1],
-                objective_values_rnlgcg[-1],
+                objective_values_nlgcg[-1],
                 min([obj[-1] for obj in rpdap_objectives]),
                 min([obj[-1] for obj in rlpdap_objectives]),
                 min([obj[-1] for obj in rnlgcg_objectives]),
@@ -501,7 +507,7 @@ def experiment():
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 100)
-    plt.xlim(0, 1.2)
+    # plt.xlim(0, 1.2)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()

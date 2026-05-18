@@ -15,12 +15,7 @@ logging.basicConfig(
 class RNLGCG:
     def __init__(
         self,
-        target: np.ndarray,
-        kernel: Callable,
         g: Callable,  # Penalty function
-        f: Callable,  # Diligence function
-        grad_f: Callable,
-        hess_f: Callable,
         hess_f_N: Callable,
         j: Callable,  # Objective
         p: Callable,  # Dual variable
@@ -31,6 +26,16 @@ class RNLGCG:
         Omega: np.ndarray,
         global_search_resolution: int,  # Only for deterministic grid in global search
         R: float,
+        j_N: Callable = None,
+        target: np.ndarray = np.array([]),
+        X: np.ndarray = np.array([]),
+        reproducing_kernel: Callable = None,
+        k_tilde: Callable = None,
+        k_tilde_sigma: Callable = None,
+        f: Callable = None,
+        grad_f: Callable = None,
+        hess_f: Callable = None,
+        kernel: Callable = None,
         problem: str = "euclidean",
         Omega_type: str = "euclidean",
         search_method: str = "newton",
@@ -55,6 +60,11 @@ class RNLGCG:
         self.hess_f_N = hess_f_N
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.j = j
+        self.j_N = j_N
+        self.X = X
+        self.reproducing_kernel = reproducing_kernel
+        self.k_tilde = k_tilde
+        self.k_tilde_sigma = k_tilde_sigma
         self.u_0 = Measure()
         self.M_0 = float(
             min(M, self.j(self.u_0) / self.alpha)
@@ -150,6 +160,8 @@ class RNLGCG:
     def project_into_domain(self, x: np.ndarray) -> np.ndarray:
         # Project an array into domain, parallelized
         x = np.array(x).copy()
+        if len(x.shape) == 1:
+            x = x.reshape((1, -1))
         if self.Omega_type == "sphere":
             norms = np.linalg.norm(x, axis=1)
             x = np.divide(x, norms.reshape(-1, 1))
@@ -231,6 +243,16 @@ class RNLGCG:
         u_plus = u * (1 - eta) + v * eta
         return u_plus, success, epsilon, phi_val
 
+    def deflatten(self, update: np.ndarray) -> tuple:
+        support_size = int(len(update) / (self.Omega.shape[0] + 1))
+        update_coefficients = update[-support_size:].copy()
+        update_positions = np.empty((support_size, self.Omega.shape[0]))
+        for i in range(support_size):
+            update_positions[i] = update[
+                i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
+            ].copy()
+        return update_coefficients, update_positions
+
     def newton_step(
         self,
         coefficients: np.ndarray,
@@ -238,37 +260,51 @@ class RNLGCG:
     ) -> tuple:
         grad_j_z = self.grad_j_N(coefficients, positions)
         hess_j_z = self.hess_f_N(coefficients, positions)
-        positions_new = np.empty_like(positions)
-        coefficients_new = np.empty_like(coefficients)
         try:
             update_direction = np.linalg.solve(hess_j_z, -grad_j_z)
         except np.linalg.LinAlgError:
             logging.warning("Newton update not possible")
-            update_direction = np.zeros_like(grad_j_z)
-        # Transform vector into tuples
-        coefficients_new = coefficients + update_direction[-len(coefficients) :]
-        for i, position in enumerate(positions):
-            new_position = position + (
-                update_direction[
-                    i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
-                ]
-            )
-            positions_new[i] = new_position.copy()
+            update_direction = self.gradient_step(coefficients, positions, grad_j_z)
+        update_coefficients, update_positions = self.deflatten(update_direction)
+        coefficients_new = coefficients + update_coefficients
+        positions_new = positions + update_positions
         positions_new = self.project_into_domain(positions_new)
         return positions_new, coefficients_new
+
+    def gradient_step(
+        self, coefficients: np.ndarray, positions: np.ndarray, gradient: np.ndarray
+    ) -> tuple:
+        # Armijo line search
+        beta = 0.5
+        sigma = 0.5
+        grad_norm = np.linalg.norm(gradient) ** 2
+        obj_val = self.j_N(coefficients, positions)
+        for m in range(25):
+            local_grad = -gradient * (beta**m)
+            update_coefficients, update_positions = self.deflatten(local_grad)
+            coefficients_new = coefficients + update_coefficients
+            positions_new = positions + update_positions
+            positions_new = self.project_into_domain(positions_new)
+            obj_val_new = self.j_N(coefficients_new, positions_new)
+            descent_term = sigma * (beta**m) * grad_norm
+            if obj_val_new < obj_val - descent_term:
+                break
+        return local_grad
 
     def solve(
         self,
         tol: float,
         sampling: str = "stochastic",
         u_0: Measure = Measure(),
-        mode: str = "stochastic_adaptive",
-        inner_mode: str = "trust_region",
+        mode: str = "lazy",
         temperature: float = 1.0,
         log_results: bool = True,
     ) -> tuple:
         self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
-        epsilon = max(1, 0.5 * self.j(u_0))
+        if mode == "lazy":
+            epsilon = max(1, 0.25 * self.j(u_0))
+        else:
+            epsilon = 1e100
         k = 0
         initial_time = time.perf_counter()
         times = [time.perf_counter() - initial_time]
@@ -281,14 +317,16 @@ class RNLGCG:
         while phi_val > tol:
             success = "N/A"
             if len(u.coefficients):
-                u = self.finite_dimensional_step(
+                u_plus = self.finite_dimensional_step(
                     u,
                     log_results,
                 )
-            p_u = self.p(u)
-            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
-            u, success, epsilon, phi_val = self.lgcg_step(
-                u=u,
+            else:
+                u_plus = u.copy()
+            p_u = self.p(u_plus)
+            q_u = self.g(u_plus.coefficients) - u_plus.duality_pairing(p_u)
+            u_gcg, success, epsilon, phi_val = self.lgcg_step(
+                u=u_plus,
                 k=k,
                 sampling=sampling,
                 mode=mode,
@@ -298,6 +336,10 @@ class RNLGCG:
                 temperature=temperature,
                 log_results=log_results,
             )
+            if phi_val > tol:
+                u = u_gcg.copy()
+            else:
+                break
             u_coef = self.finite_dimensional_step(
                 u,
                 log_results,
@@ -308,21 +350,37 @@ class RNLGCG:
                 coefficients = u_lm.coefficients
                 positions = u_lm.support
                 if log_results:
-                    e_vals = np.linalg.eigvals(self.hess_f_N(coefficients, positions))
-                    logging.info(
-                        f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
-                    )
+                    logging.info(f"merged support: {u_lm.support}")
+                    grad_p_u = self.grad_p(u_lm)
+                    hess_p_u = self.hess_p(u_lm)
+                    logging.info(grad_p_u(u_lm.support))
+                    logging.info(hess_p_u(u_lm.support))
+                    try:
+                        e_vals = np.linalg.eigvals(
+                            self.hess_f_N(coefficients, positions)
+                        )
+                        logging.info(
+                            f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
+                        )
+                    except np.linalg.LinAlgError:
+                        pass
+                start_obj = self.j(u_lm)
+                if log_results:
+                    logging.info(f"{k}: Newton step {0}: objective: {start_obj}")
                 for _ in range(10):
                     positions_new, coefficients_new = self.newton_step(
                         positions=positions, coefficients=coefficients
                     )
-                    u_newton = Measure(support=positions, coefficients=coefficients)
                     positions = positions_new.copy()
                     coefficients = coefficients_new.copy()
+                    u_newton = Measure(support=positions, coefficients=coefficients)
+                    new_obj = self.j(u_newton)
                     if log_results:
-                        logging.info(
-                            f"{k}: Newton step {_+1}: objective: {self.j(u_newton)}"
-                        )
+                        logging.info(f"{k}: Newton step {_+1}: objective: {new_obj}")
+                    if new_obj < start_obj:
+                        start_obj = new_obj
+                    else:
+                        break
             else:
                 u_newton = u_lm.copy()
             all_iterates = [
@@ -346,14 +404,52 @@ class RNLGCG:
 
             if log_results:
                 logging.info(
-                    f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                    f"{k}: choice: {choice_index}, lazy: {success}, support: {u.support}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
                 )
                 logging.info(
                     "============================================================================================="
                 )
             k += 1
+
+            def t_vector(fct: Callable, a: np.ndarray):
+                return np.sum(fct(np.subtract.outer(self.X, a)), axis=0) / len(self.X)
+
+            def fct(w=u.coefficients, x=u.support.flatten()):
+                D = x[:, None] - x[None, :]  # shape (n,n)
+
+                K = self.k_tilde_sigma(D)
+
+                first = 0.5 * np.sum((w[:, None] * w[None, :]) * K)
+                second = np.sum(w * t_vector(self.k_tilde, x))
+                logging.info(w * t_vector(self.k_tilde, x))
+
+                return first - second + self.alpha * (np.linalg.norm(w, ord=1)) + 1
+
+            obj = self.j_N(u.coefficients, u.support)
+            grad = self.grad_j_N(u.coefficients, u.support)
+            hess = self.hess_f_N(u.coefficients, u.support)
+            direction = np.random.random(grad.shape) * 2 - 1
+            direction /= np.linalg.norm(direction)
+            h = 1e-7
+            coef_dir, pos_dir = self.deflatten(direction)
+            new_coefs = u.coefficients + h * coef_dir
+            new_pos = u.support + h * pos_dir
+            new_coefs_2 = u.coefficients + 2 * h * coef_dir
+            new_pos_2 = u.support + 2 * h * pos_dir
+            logging.info(f"obj error: {np.linalg.norm(fct()-self.j(u))}")
+            logging.info(f"grad norm: {np.linalg.norm(grad)}")
+            logging.info(f"hess norm: {np.linalg.norm(hess)}")
+            logging.info(
+                f"grad error: {np.linalg.norm(grad@direction-(self.j_N(new_coefs, new_pos)-obj)/h)/np.linalg.norm(grad)}"
+            )
+            logging.info(
+                f"hess error: {np.linalg.norm((hess@direction)@direction-(self.j_N(new_coefs_2, new_pos_2)-2*self.j_N(new_coefs, new_pos)+obj)/(h**2))/np.linalg.norm(hess)}"
+            )
         if log_results:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
+            logging.info("=" * 100)
+            logging.info("=" * 100)
+            logging.info("=" * 100)
         return u, times, supports, objective_values, loss_values, us

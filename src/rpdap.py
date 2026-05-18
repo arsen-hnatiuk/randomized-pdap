@@ -25,7 +25,7 @@ class RPDAP:
         grad_p: Callable,
         hess_p: Callable,
         global_search_resolution: int,
-        newton_tolerance: float,
+        newton_tolerance: float = 5e-2,
         M: float = 1e6,
         ssn_steps: int = 100,
         target: np.ndarray = np.array([]),
@@ -264,4 +264,7 @@ class RPDAP:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
+            logging.info("=" * 100)
+            logging.info("=" * 100)
+            logging.info("=" * 100)
         return u, times, supports, objective_values, loss_values, us
