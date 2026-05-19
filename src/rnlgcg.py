@@ -371,7 +371,9 @@ class RNLGCG:
                     u_newton = Measure(support=positions, coefficients=coefficients)
                     new_obj = self.j(u_newton)
                     if log_results:
-                        logging.info(f"{k}: Newton step {_+1}: objective: {new_obj}")
+                        logging.info(
+                            f"{k}: Newton step {_+1}: support: {len(coefficients)}, objective: {new_obj}"
+                        )
                     if new_obj < start_obj:
                         start_obj = new_obj
                     else:
@@ -399,7 +401,7 @@ class RNLGCG:
 
             if log_results:
                 logging.info(
-                    f"{k}: choice: {choice_index}, lazy: {success}, support: {u.support}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                    f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
                 )
                 logging.info(
                     "============================================================================================="

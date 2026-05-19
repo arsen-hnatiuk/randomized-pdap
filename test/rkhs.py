@@ -250,7 +250,7 @@ def experiment():
         k_tilde=k_tilde,
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
-        R=0.1,
+        R=1.5,
         sample_size=100,
     )
     exp_rpdap.newton_tolerance = (
