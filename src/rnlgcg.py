@@ -316,7 +316,7 @@ class RNLGCG:
         us = []
         while phi_val > tol:
             success = "N/A"
-            if len(u.coefficients):
+            if False:  # len(u.coefficients):
                 u_plus = self.finite_dimensional_step(
                     u,
                     log_results,

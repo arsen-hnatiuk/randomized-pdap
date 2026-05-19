@@ -210,6 +210,7 @@ def experiment():
         grad_p=grad_p,
         hess_p=hess_p,
         global_search_resolution=50,
+        sample_size=750,
     )
     exp_rnlgcg = RNLGCG(
         target=target,
@@ -228,6 +229,7 @@ def experiment():
         alpha=alpha,
         Omega=Omega,
         global_search_resolution=50,
+        sample_size=750,
         R=0.1,
     )
     exp_rpdap.newton_tolerance = (
