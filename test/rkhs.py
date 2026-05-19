@@ -80,67 +80,8 @@ def diff_matrix(fct: Callable, a: np.ndarray):
     return fct(np.subtract.outer(a, a))
 
 
-def diff_matrix_gradient(grad_fct: Callable, a: np.ndarray):
-    # gradient wrt a of a len(a)xlen(a) difference matrix fct(np.subtract.outer(a, a))
-    to_return = np.zeros((len(a), len(a), len(a)))
-    grad_values = diff_matrix(grad_fct, a)
-    for i in range(len(a)):
-        for j in range(len(a)):
-            local_grad = np.zeros(len(a))
-            if i == j:
-                local_grad[i] = grad_values[i, i]
-            elif i < j:
-                local_grad[i] = grad_values[i, j]
-                local_grad[j] = -grad_values[i, j]
-            else:
-                local_grad[i] = -grad_values[i, j]
-                local_grad[j] = grad_values[i, j]
-            to_return[i, j] = local_grad
-    return to_return
-
-
-def diff_matrix_hessian(hess_fct: Callable, a: np.ndarray):
-    # Hessian wrt a of a len(a)xlen(a) difference matrix fct(np.subtract.outer(a))
-    to_return = np.zeros((len(a), len(a), len(a), len(a)))
-    hess_values = diff_matrix(hess_fct, a)
-    for i in range(len(a)):
-        for j in range(len(a)):
-            local_hess = np.zeros((len(a), len(a)))
-            if i == j:
-                local_hess[i, i] = hess_values[i, i]
-            else:
-                local_hess[i, i] = hess_values[i, j]
-                local_hess[j, j] = hess_values[i, j]
-                local_hess[i, j] = -hess_values[i, j]
-                local_hess[j, i] = -hess_values[i, j]
-            to_return[i, j] = local_hess
-    return to_return
-
-
 def t_vector(fct: Callable, a: np.ndarray):
     return np.sum(fct(np.subtract.outer(X, a)), axis=0) / len(X)
-
-
-def t_vector_gradient(grad_fct: Callable, a: np.ndarray):
-    # gradient wrt a of t_vector
-    to_return = np.zeros((len(a), len(a)))
-    grad_values = t_vector(grad_fct, a)
-    for i in range(len(a)):
-        local_grad = np.zeros(len(a))
-        local_grad[i] = -grad_values[i]
-        to_return[i] = local_grad
-    return to_return
-
-
-def t_vector_hessian(hess_fct: Callable, a: np.ndarray):
-    # Hessian wrt a of t_vector
-    to_return = np.zeros((len(a), len(a), len(a)))
-    hess_values = t_vector(hess_fct, a)
-    for i in range(len(a)):
-        local_hess = np.zeros((len(a), len(a)))
-        local_hess[i, i] = hess_values[i]
-        to_return[i] = local_hess
-    return to_return
 
 
 def p(u):
@@ -150,8 +91,7 @@ def p(u):
     def inner(x):
         x = x.flatten()
         diff_support = np.subtract.outer(x, support)
-        # diff_X = np.subtract.outer(x, X)
-        target_part = t_vector(k_tilde, x)  #  np.sum(k_tilde(diff_X), axis=1) / len(X)
+        target_part = t_vector(k_tilde, x)
         phi_part = k_tilde_sigma(diff_support) @ coefs
         return -phi_part + target_part
 
@@ -165,10 +105,9 @@ def grad_p(u):
     def inner(x):
         x = x.flatten()
         diff_support = np.subtract.outer(x, support)
-        diff_X = np.subtract.outer(x, X)
-        target_part = np.sum(grad_k_tilde(diff_X), axis=1) / len(X)
+        target_part = t_vector(grad_k_tilde, x)
         phi_part = grad_k_tilde_sigma(diff_support) @ coefs
-        return (phi_part + target_part).reshape(-1, 1)
+        return (-phi_part - target_part).reshape(-1, 1)
 
     return inner
 
@@ -180,10 +119,9 @@ def hess_p(u):
     def inner(x):
         x = x.flatten()
         diff_support = np.subtract.outer(x, support)
-        diff_X = np.subtract.outer(x, X)
-        target_part = np.sum(hess_k_tilde(diff_X), axis=1) / len(X)
+        target_part = t_vector(hess_k_tilde, x)
         phi_part = hess_k_tilde_sigma(diff_support) @ coefs
-        return (phi_part + target_part).reshape(-1, 1, 1)
+        return (-phi_part + target_part).reshape(-1, 1, 1)
 
     return inner
 
@@ -205,151 +143,37 @@ def j_N(weights: np.ndarray, support: np.ndarray) -> float:
     return matrix_part - target_part + reg_part + 1
 
 
-# def grad_j_N(coefs, positions):
-#     support = positions.flatten()
-#     nabla_u = (
-#         diff_matrix(k_tilde_sigma, support) @ coefs
-#         - t_vector(k_tilde, support)
-#         + alpha * np.sign(coefs)
-#     )
-#     nabla_x = (
-#         coefs
-#         @ np.tensordot(
-#             diff_matrix_gradient(grad_k_tilde_sigma, support), coefs, axes=([1], [0])
-#         )
-#         - t_vector_gradient(grad_k_tilde, support).T @ coefs
-#     )
-#     return np.append(nabla_x.flatten(), nabla_u, axis=0).flatten()
-
-
-# def grad_j_N(coefs, positions):
-#     u = Measure(support=positions, coefficients=coefs)
-#     p_u = p(u)
-#     grad_p_u = grad_p(u)
-#     grad_p_vals = grad_p_u(positions)
-#     nabla_x = -np.concatenate([c * g for c, g in zip(coefs, grad_p_vals)])
-#     nabla_u = -p_u(positions) + alpha * np.sign(coefs)
-#     return np.append(nabla_x.flatten(), nabla_u, axis=0).flatten()
-
-
 def grad_j_N(coefs, positions):
-    positions = positions.flatten()
-    diff = positions[:, None] - positions[None, :]
-    diff_vals = k_tilde_sigma(diff)
-    grad_diff_vals = grad_k_tilde_sigma(diff)
-    nabla_x = coefs * (grad_diff_vals @ coefs) + coefs * t_vector(
-        grad_k_tilde, positions
-    )
-    nabla_u = diff_vals @ coefs - t_vector(k_tilde, positions) + alpha * np.sign(coefs)
+    u = Measure(support=positions, coefficients=coefs)
+    p_u = p(u)
+    grad_p_u = grad_p(u)
+    grad_p_vals = grad_p_u(positions).flatten()
+    nabla_x = -np.array([c * g for c, g in zip(coefs, grad_p_vals)])
+    nabla_u = -p_u(positions) + alpha * np.sign(coefs)
     return np.concatenate([nabla_x, nabla_u])
 
 
-# def grad_j_N(coefs, positions):
-#     support = positions.flatten()
-#     nabla_x = np.zeros(len(positions))
-#     for i in range(len(positions)):
-#         nabla_x[i] = 0.5 * np.sum(
-#             [
-#                 coefs[i] * coefs[j] * grad_k_tilde_sigma(support[i] - support[j])
-#                 for j in range(len(coefs))
-#             ]
-#         )
-
-
-# def hess_f_N(coefs, positions):
-#     support = positions.flatten()
-#     nabla_x_u = (
-#         2
-#         * np.tensordot(
-#             diff_matrix_gradient(grad_k_tilde_sigma, support), coefs, axes=([1], [0])
-#         )
-#         - t_vector_gradient(grad_k_tilde, support).T
-#     )
-#     nabla_u_u = diff_matrix(k_tilde_sigma, support)
-#     nabla_x_x = 2 * np.tensordot(
-#         np.tensordot(
-#             diff_matrix_hessian(hess_k_tilde_sigma, support), coefs, axes=([1], [0])
-#         ),
-#         coefs,
-#         axes=([0], [0]),
-#     ) - np.tensordot(t_vector_hessian(hess_k_tilde, support), coefs, axes=([0], [0]))
-#     matrix_dimension = len(positions) * Omega.shape[0] + len(coefs)
-#     hesse_matrix = np.zeros((matrix_dimension, matrix_dimension))
-#     hesse_matrix[: len(positions), : len(positions)] = nabla_x_x
-#     hesse_matrix[len(positions) :, : len(positions)] = nabla_x_u.T
-#     hesse_matrix[: len(positions), len(positions) :] = nabla_x_u
-#     hesse_matrix[len(positions) :, len(positions) :] = nabla_u_u
-#     return hesse_matrix
-
-
-# def hess_f_N(coefs, positions):
-#     u = Measure(support=positions, coefficients=coefs)
-#     grad_p_u = grad_p(u)
-#     grad_p_vals = grad_p_u(positions)
-#     hess_p_u = hess_p(u)
-#     hess_p_vals = hess_p_u(positions)
-#     nabla_x_x = np.zeros((len(coefs), len(coefs)))
-#     for i in range(len(coefs)):
-#         for j in range(len(coefs)):
-#             nabla_x_x[i, j] = (
-#                 -coefs[i]
-#                 * coefs[j]
-#                 * hess_k_tilde_sigma(positions.flatten()[i] - positions.flatten()[j])
-#             )
-#     # # nabla_x_x = np.tensordot(
-#     # #     np.tensordot(
-#     # #         diff_matrix_hessian(hess_k_tilde_sigma, positions.flatten()),
-#     # #         coefs,
-#     # #         axes=([1], [0]),
-#     # #     ),
-#     # #     coefs,
-#     # #     axes=([0], [0]),
-#     # # )
-#     nabla_x_x_diagonal = -np.concatenate(
-#         [c * h.flatten() for c, h in zip(coefs, hess_p_vals)]
-#     )
-#     nabla_x_x += np.multiply(np.eye(len(nabla_x_x_diagonal)), nabla_x_x_diagonal)
-#     nabla_x_u = np.zeros((len(coefs), len(coefs)))
-#     for i in range(len(coefs)):
-#         for j in range(len(coefs)):
-#             if j == i:
-#                 extra = -grad_p_vals[i]
-#             else:
-#                 extra = 0
-#             nabla_x_u[i, j] = (
-#                 coefs[i]
-#                 * grad_k_tilde_sigma(positions.flatten()[i] - positions.flatten()[j])
-#                 + extra
-#             )
-#     nabla_u_u = diff_matrix(k_tilde_sigma, positions.flatten())
-#     matrix_dimension = len(positions) * Omega.shape[0] + len(coefs)
-#     hesse_matrix = np.zeros((matrix_dimension, matrix_dimension))
-#     hesse_matrix[: len(positions), : len(positions)] = nabla_x_x
-#     hesse_matrix[len(positions) :, : len(positions)] = nabla_x_u.T
-#     hesse_matrix[: len(positions), len(positions) :] = nabla_x_u
-#     hesse_matrix[len(positions) :, len(positions) :] = nabla_u_u
-#     return hesse_matrix
-
-
 def hess_f_N(coefs, positions):
+    u = Measure(support=positions, coefficients=coefs)
+    grad_p_u = grad_p(u)
+    grad_p_vals = grad_p_u(positions).flatten()
+    hess_p_u = hess_p(u)
+    hess_p_vals = hess_p_u(positions).flatten()
     positions = positions.flatten()
     n = len(positions)
-    diff = positions[:, None] - positions[None, :]
-    diff_vals = k_tilde_sigma(diff)
-    grad_diff_vals = grad_k_tilde_sigma(diff)
-    hess_diff_vals = hess_k_tilde_sigma(diff)
-
-    nabla_xx = -np.outer(coefs, coefs) * hess_diff_vals
-    diag_xx = coefs * (hess_diff_vals @ coefs) - coefs * t_vector(
-        hess_k_tilde, positions
-    )
-    np.fill_diagonal(nabla_xx, diag_xx)
-    nabla_uu = diff_vals.copy()
-    nabla_xu = np.outer(coefs, np.ones(n)) * grad_diff_vals
-    diag_extra = (grad_diff_vals @ coefs) + t_vector(grad_k_tilde, positions)
-    nabla_xu[np.arange(n), np.arange(n)] += diag_extra
-    nabla_ux = nabla_xu.T
-
+    nabla_uu = diff_matrix(k_tilde_sigma, positions)
+    nabla_xu = np.zeros((n, n))
+    nabla_xx = np.zeros((n, n))
+    for i in range(n):
+        for j in range(n):
+            nabla_xu[i, j] = coefs[i] * grad_k_tilde_sigma(positions[i] - positions[j])
+            nabla_xx[i, j] = (
+                -coefs[i] * coefs[j] * hess_k_tilde_sigma(positions[i] - positions[j])
+            )
+            if i == j:
+                nabla_xu[i, j] -= grad_p_vals[i]
+                nabla_xx[i, j] -= coefs[i] * hess_p_vals[i]
+    nabla_ux = nabla_xu.copy().T
     top = np.concatenate([nabla_xx, nabla_xu], axis=1)
     bottom = np.concatenate([nabla_ux, nabla_uu], axis=1)
     return np.concatenate([top, bottom], axis=0)
@@ -401,12 +225,13 @@ def experiment():
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=8000,
+        global_search_resolution=20,
         X=X,
         reproducing_kernel=reproducing_kernel,
         k_tilde=k_tilde,
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
+        sample_size=100,
     )
     exp_rnlgcg = RNLGCG(
         g=g,
@@ -419,13 +244,14 @@ def experiment():
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=8000,
+        global_search_resolution=20,
         X=X,
         reproducing_kernel=reproducing_kernel,
         k_tilde=k_tilde,
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
         R=0.1,
+        sample_size=100,
     )
     exp_rpdap.newton_tolerance = (
         Omega[0][1] - Omega[0][0]
@@ -434,139 +260,89 @@ def experiment():
         Omega[0][1] - Omega[0][0]
     ) / exp_rnlgcg.global_search_resolution
 
-    resolution = 0.5
+    resolution = 0.01
 
-    # # PDAP
-    # logging.info(f"Computing PDAP solution")
-    # u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
-    #     tol=1e-12, sampling="deterministic", mode="exact", log_results=False
-    # )
+    # PDAP
+    logging.info(f"Computing PDAP solution")
+    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
+        tol=1e-12, sampling="deterministic", mode="exact", log_results=False
+    )
 
-    # # LPDAP
-    # logging.info(f"Computing LPDAP solution")
-    # u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
-    #     exp_rpdap.solve(
-    #         tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
-    #     )
-    # )
+    # LPDAP
+    logging.info(f"Computing LPDAP solution")
+    u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
+        exp_rpdap.solve(
+            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+        )
+    )
 
     # NLGCG
     logging.info(f"Computing NLGCG solution")
     u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
         exp_rnlgcg.solve(
-            tol=1e-12, sampling="deterministic", mode="lazy", log_results=True
+            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
         )
     )
-    positions = u_nlgcg.support
-    coefs = u_nlgcg.coefficients
-    grad_p_u = grad_p(u_nlgcg)
-    grad_p_vals = grad_p_u(positions)
-    hess_p_u = hess_p(u_nlgcg)
-    hess_p_vals = hess_p_u(positions)
-    nabla_x_x = np.zeros((len(coefs), len(coefs)))
-    for i in range(len(coefs)):
-        for j in range(len(coefs)):
-            nabla_x_x[i, j] = (
-                -coefs[i]
-                * coefs[j]
-                * hess_k_tilde_sigma(positions.flatten()[i] - positions.flatten()[j])
+
+    # RPDAP
+    rpdap_supports = []
+    rpdap_objectives = []
+    all_times_rpdap = []
+    for i in range(10):
+        logging.info(f"Computing RPDAP solution {i+1}/10")
+        u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
+            exp_rpdap.solve(
+                tol=1e-12, sampling="stochastic", mode="exact", log_results=False
             )
-    nabla_x_x_diagonal = -np.concatenate(
-        [c * h.flatten() for c, h in zip(coefs, hess_p_vals)]
+        )
+        rpdap_objectives.append(objective_values_rpdap)
+        rpdap_supports.append(supports_rpdap)
+        all_times_rpdap.append(times_rpdap)
+    rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
+    rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
+        10
     )
-    nabla_x_x += np.multiply(np.eye(len(nabla_x_x_diagonal)), nabla_x_x_diagonal)
-    nabla_x_u_1 = np.zeros((len(coefs), len(coefs)))
-    nabla_x_u_2 = nabla_x_u_1.copy()
-    for i in range(len(coefs)):
-        for j in range(len(coefs)):
-            if j == i:
-                extra = -grad_p_vals[i]
-            else:
-                extra = 0
-            nabla_x_u_1[i, j] = coefs[i] * grad_k_tilde_sigma(
-                positions.flatten()[i] - positions.flatten()[j]
+
+    # RLPDAP
+    rlpdap_supports = []
+    rlpdap_objectives = []
+    all_times_rlpdap = []
+    for i in range(10):
+        logging.info(f"Computing RLPDAP solution {i+1}/10")
+        u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
+            exp_rpdap.solve(
+                tol=1e-12,
+                sampling="stochastic",
+                mode="lazy",
+                log_results=False,
             )
-            nabla_x_u_2[i, j] = extra
-    nabla_x_u = nabla_x_u_1 + nabla_x_u_1
-    nabla_u_u = diff_matrix(k_tilde_sigma, positions.flatten())
-    e_xx = np.linalg.eigvals(nabla_x_x)
-    logging.info(f"XX: {e_xx}")
-    e_xu = np.linalg.eigvals(nabla_x_u)
-    logging.info(f"XU: {e_xu}")
-    e_uu = np.linalg.eigvals(nabla_u_u)
-    logging.info(f"UU: {e_uu}")
-    logging.info(f"kernel: {nabla_x_u_2}")
-    logging.info(f"rest: {nabla_x_u_1}")
-    # sup = u_nlgcg.support
-    # logging.info(sup)
-    # a = np.linspace(Omega[0][0], Omega[0][1], 10000)
-    # grad_p_u = grad_p(u_nlgcg)
-    # hess_p_u = hess_p(u_nlgcg)
-    # logging.info(grad_p_u(sup))
-    # logging.info(hess_p_u(sup))
-    # vals = hess_p_u(a).flatten()
-    # plt.plot(a, vals)
-    # plt.show()
+        )
+        rlpdap_objectives.append(objective_values_rlpdap)
+        rlpdap_supports.append(supports_rlpdap)
+        all_times_rlpdap.append(times_rlpdap)
+    rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
+    rlpdap_supports_ste = np.std(
+        bring_to_same_length(rlpdap_supports), axis=0
+    ) / np.sqrt(10)
 
-    # # RPDAP
-    # rpdap_supports = []
-    # rpdap_objectives = []
-    # all_times_rpdap = []
-    # for i in range(10):
-    #     logging.info(f"Computing RPDAP solution {i+1}/10")
-    #     u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
-    #         exp_rpdap.solve(
-    #             tol=1e-12, sampling="stochastic", mode="exact", log_results=False
-    #         )
-    #     )
-    #     rpdap_objectives.append(objective_values_rpdap)
-    #     rpdap_supports.append(supports_rpdap)
-    #     all_times_rpdap.append(times_rpdap)
-    # rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
-    # rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
-    #     10
-    # )
-
-    # # RLPDAP
-    # rlpdap_supports = []
-    # rlpdap_objectives = []
-    # all_times_rlpdap = []
-    # for i in range(10):
-    #     logging.info(f"Computing RLPDAP solution {i+1}/10")
-    #     u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
-    #         exp_rpdap.solve(
-    #             tol=1e-12,
-    #             sampling="stochastic",
-    #             mode="lazy",
-    #             log_results=False,
-    #         )
-    #     )
-    #     rlpdap_objectives.append(objective_values_rlpdap)
-    #     rlpdap_supports.append(supports_rlpdap)
-    #     all_times_rlpdap.append(times_rlpdap)
-    # rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
-    # rlpdap_supports_ste = np.std(
-    #     bring_to_same_length(rlpdap_supports), axis=0
-    # ) / np.sqrt(10)
-
-    # # RNLGCG
-    # rnlgcg_supports = []
-    # rnlgcg_objectives = []
-    # all_times_rnlgcg = []
-    # for i in range(10):
-    #     logging.info(f"Computing RNLGCG solution {i+1}/10")
-    #     u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
-    #         exp_rnlgcg.solve(
-    #             tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
-    #         )
-    #     )
-    #     rnlgcg_objectives.append(objective_values_rnlgcg)
-    #     rnlgcg_supports.append(supports_rnlgcg)
-    #     all_times_rnlgcg.append(times_rnlgcg)
-    # rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
-    # rnlgcg_supports_ste = np.std(
-    #     bring_to_same_length(rnlgcg_supports), axis=0
-    # ) / np.sqrt(10)
+    # RNLGCG
+    rnlgcg_supports = []
+    rnlgcg_objectives = []
+    all_times_rnlgcg = []
+    for i in range(10):
+        logging.info(f"Computing RNLGCG solution {i+1}/10")
+        u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
+            exp_rnlgcg.solve(
+                tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
+            )
+        )
+        rnlgcg_objectives.append(objective_values_rnlgcg)
+        rnlgcg_supports.append(supports_rnlgcg)
+        all_times_rnlgcg.append(times_rnlgcg)
+    rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
+    rnlgcg_supports_ste = np.std(
+        bring_to_same_length(rnlgcg_supports), axis=0
+    ) / np.sqrt(10)
 
     optimum = (
         min(
@@ -723,8 +499,8 @@ def experiment():
     )
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
-    plt.ylim(1e-10, 1e-1)
-    plt.xlim(0, 36)
+    plt.ylim(1e-10, 1e-2)
+    plt.xlim(0, 0.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()

@@ -350,11 +350,6 @@ class RNLGCG:
                 coefficients = u_lm.coefficients
                 positions = u_lm.support
                 if log_results:
-                    logging.info(f"merged support: {u_lm.support}")
-                    grad_p_u = self.grad_p(u_lm)
-                    hess_p_u = self.hess_p(u_lm)
-                    logging.info(grad_p_u(u_lm.support))
-                    logging.info(hess_p_u(u_lm.support))
                     try:
                         e_vals = np.linalg.eigvals(
                             self.hess_f_N(coefficients, positions)
@@ -410,41 +405,6 @@ class RNLGCG:
                     "============================================================================================="
                 )
             k += 1
-
-            def t_vector(fct: Callable, a: np.ndarray):
-                return np.sum(fct(np.subtract.outer(self.X, a)), axis=0) / len(self.X)
-
-            def fct(w=u.coefficients, x=u.support.flatten()):
-                D = x[:, None] - x[None, :]  # shape (n,n)
-
-                K = self.k_tilde_sigma(D)
-
-                first = 0.5 * np.sum((w[:, None] * w[None, :]) * K)
-                second = np.sum(w * t_vector(self.k_tilde, x))
-                logging.info(w * t_vector(self.k_tilde, x))
-
-                return first - second + self.alpha * (np.linalg.norm(w, ord=1)) + 1
-
-            obj = self.j_N(u.coefficients, u.support)
-            grad = self.grad_j_N(u.coefficients, u.support)
-            hess = self.hess_f_N(u.coefficients, u.support)
-            direction = np.random.random(grad.shape) * 2 - 1
-            direction /= np.linalg.norm(direction)
-            h = 1e-7
-            coef_dir, pos_dir = self.deflatten(direction)
-            new_coefs = u.coefficients + h * coef_dir
-            new_pos = u.support + h * pos_dir
-            new_coefs_2 = u.coefficients + 2 * h * coef_dir
-            new_pos_2 = u.support + 2 * h * pos_dir
-            logging.info(f"obj error: {np.linalg.norm(fct()-self.j(u))}")
-            logging.info(f"grad norm: {np.linalg.norm(grad)}")
-            logging.info(f"hess norm: {np.linalg.norm(hess)}")
-            logging.info(
-                f"grad error: {np.linalg.norm(grad@direction-(self.j_N(new_coefs, new_pos)-obj)/h)/np.linalg.norm(grad)}"
-            )
-            logging.info(
-                f"hess error: {np.linalg.norm((hess@direction)@direction-(self.j_N(new_coefs_2, new_pos_2)-2*self.j_N(new_coefs, new_pos)+obj)/(h**2))/np.linalg.norm(hess)}"
-            )
         if log_results:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
