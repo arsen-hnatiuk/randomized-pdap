@@ -500,7 +500,7 @@ def experiment():
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 1e-2)
-    plt.xlim(0, 0.5)
+    plt.xlim(0, 0.35)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()

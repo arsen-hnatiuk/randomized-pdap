@@ -1,4 +1,5 @@
 import numpy as np
+import scipy as sp
 import logging
 import time
 from typing import Callable
@@ -33,6 +34,7 @@ class RNLGCG:
         k_tilde: Callable = None,
         k_tilde_sigma: Callable = None,
         f: Callable = None,
+        test_F: Callable = None,
         grad_f: Callable = None,
         hess_f: Callable = None,
         kernel: Callable = None,
@@ -55,6 +57,7 @@ class RNLGCG:
         self.alpha = alpha
         self.g = g
         self.f = f
+        self.test_F = test_F
         self.grad_f = grad_f
         self.hess_f = hess_f
         self.hess_f_N = hess_f_N
@@ -243,7 +246,21 @@ class RNLGCG:
         u_plus = u * (1 - eta) + v * eta
         return u_plus, success, epsilon, phi_val
 
-    def deflatten(self, update: np.ndarray) -> tuple:
+    def tangential_base(self, point: np.ndarray) -> np.ndarray:
+        base_matrix = np.column_stack([point, np.eye(len(point))])
+        q_part, r_part = sp.linalg.qr(base_matrix, mode="economic")
+        base = q_part[:, 1:]  # orthonormal basis of tangent space to point
+        return base
+
+    def full_tangential_base(self, positions: np.ndarray) -> np.ndarray:
+        # Construct orthonormal base for tangent space in spherical case
+        diagonal_blocks = []
+        for point in positions:
+            diagonal_blocks.append(self.tangential_base(point))
+        diagonal_blocks.append(np.eye(len(positions)))
+        return sp.linalg.block_diag(*diagonal_blocks)
+
+    def deflatten(self, update: np.ndarray, positions: np.ndarray) -> tuple:
         support_size = int(len(update) / (self.Omega.shape[0] + 1))
         update_coefficients = update[-support_size:].copy()
         update_positions = np.empty((support_size, self.Omega.shape[0]))
@@ -251,6 +268,11 @@ class RNLGCG:
             update_positions[i] = update[
                 i * self.Omega.shape[0] : (i + 1) * self.Omega.shape[0]
             ].copy()
+        if self.Omega_type == "sphere":
+            for i, (point, update_point) in enumerate(zip(positions, update_positions)):
+                projection = np.eye(len(point)) - np.outer(point, point)
+                projected_point = projection @ update_point
+                update_positions[i] = projected_point.copy()
         return update_coefficients, update_positions
 
     def newton_step(
@@ -263,25 +285,27 @@ class RNLGCG:
         try:
             update_direction = np.linalg.solve(hess_j_z, -grad_j_z)
         except np.linalg.LinAlgError:
-            logging.warning("Newton update not possible")
-            update_direction = self.gradient_step(coefficients, positions, grad_j_z)
-        update_coefficients, update_positions = self.deflatten(update_direction)
+            return positions, coefficients
+        update_coefficients, update_positions = self.deflatten(
+            update_direction, positions
+        )
         coefficients_new = coefficients + update_coefficients
         positions_new = positions + update_positions
         positions_new = self.project_into_domain(positions_new)
         return positions_new, coefficients_new
 
-    def gradient_step(
-        self, coefficients: np.ndarray, positions: np.ndarray, gradient: np.ndarray
-    ) -> tuple:
+    def gradient_step(self, coefficients: np.ndarray, positions: np.ndarray) -> tuple:
         # Armijo line search
         beta = 0.5
         sigma = 0.5
+        gradient = self.grad_j_N(coefficients, positions)
         grad_norm = np.linalg.norm(gradient) ** 2
         obj_val = self.j_N(coefficients, positions)
         for m in range(25):
             local_grad = -gradient * (beta**m)
-            update_coefficients, update_positions = self.deflatten(local_grad)
+            update_coefficients, update_positions = self.deflatten(
+                local_grad, positions
+            )
             coefficients_new = coefficients + update_coefficients
             positions_new = positions + update_positions
             positions_new = self.project_into_domain(positions_new)
@@ -289,13 +313,14 @@ class RNLGCG:
             descent_term = sigma * (beta**m) * grad_norm
             if obj_val_new < obj_val - descent_term:
                 break
-        return local_grad
+        return positions_new, coefficients_new
 
     def solve(
         self,
         tol: float,
         sampling: str = "stochastic",
         u_0: Measure = Measure(),
+        max_time: float = 3600.0,
         mode: str = "lazy",
         temperature: float = 1.0,
         log_results: bool = True,
@@ -314,15 +339,9 @@ class RNLGCG:
         phi_val = tol + 1
         loss_values = []
         us = []
-        while phi_val > tol:
+        while phi_val > tol and (time.perf_counter() - initial_time) < max_time:
             success = "N/A"
-            if False:  # len(u.coefficients):
-                u_plus = self.finite_dimensional_step(
-                    u,
-                    log_results,
-                )
-            else:
-                u_plus = u.copy()
+            u_plus = u.copy()
             p_u = self.p(u_plus)
             q_u = self.g(u_plus.coefficients) - u_plus.duality_pairing(p_u)
             u_gcg, success, epsilon, phi_val = self.lgcg_step(
@@ -350,36 +369,192 @@ class RNLGCG:
                 coefficients = u_lm.coefficients
                 positions = u_lm.support
                 if log_results:
+                    # p_u = self.p(u_lm)
+                    # grad_p_u = self.grad_p(u_lm)
+                    # hess_p_u = self.hess_p(u_lm)
+                    # logging.info(
+                    #     f"grad norms: {[np.linalg.norm(grad) for grad in grad_p_u(positions)]}"
+                    # )
+                    # # random_point = np.random.random(len(positions[0]))
+                    # # r_point = random_point / np.linalg.norm(random_point)
+                    # # eta = np.random.randn(len(r_point))
+                    # # eta -= r_point * (r_point @ eta)
+                    # # eta /= np.linalg.norm(eta)
+                    # # h = 1e-8
+                    # # perturbed = (r_point + h * eta) / np.linalg.norm(r_point + h * eta)
+                    # # logging.info(
+                    # #     f"grad error: {np.linalg.norm(grad_p_u(r_point) @ eta - (p_u(perturbed)-p_u(r_point))/h)}"
+                    # # )
+                    # # logging.info(
+                    # #     f"hess error: {np.linalg.norm(hess_p_u(r_point) @ eta - (grad_p_u(perturbed)-grad_p_u(r_point))/h)}"
+                    # # )
+                    # for point, coef, hess in zip(
+                    #     positions, coefficients, hess_p_u(positions)
+                    # ):
+                    #     local_base = self.tangential_base(point)
+                    #     projected_hess = local_base.T @ hess @ local_base
+                    #     logging.info(
+                    #         f"Hessians: {np.sign(coef)*np.linalg.eigvals(projected_hess)}"
+                    #     )
+
+                    # grad_errors = []
+                    # grad_e_errors = []
+                    # hess_errors = []
+                    # hess_e_errors = []
+                    # eta_p_og = np.random.random(positions.shape)
+                    # eta_w_og = np.random.random(coefficients.shape)
+                    # eta_p = eta_p_og.copy()
+                    # eta_w = eta_w_og.copy()
+                    # # logging.info(
+                    # #     f"hess old vs new: {np.linalg.norm(self.hess_f_N_a(eta_w, eta_p) - self.hess_f_N(eta_w, eta_p))}"
+                    # # )
+                    # projections = [
+                    #     np.eye(len(position)) - np.outer(position, position)
+                    #     for position in positions
+                    # ]
+                    # projections.append(np.eye(len(coefficients)))
+                    # proj = sp.linalg.block_diag(*projections)
+                    # for i, point in enumerate(positions):
+                    #     e_p = eta_p[i].copy()
+                    #     e_p -= point * (point @ e_p)
+                    #     e_p /= np.linalg.norm(e_p)
+                    #     eta_p[i] = e_p.copy()
+                    # direction_vector = np.concatenate([eta_p.flatten(), eta_w])
+                    # direction_vector_e = np.concatenate([eta_p_og.flatten(), eta_w_og])
+                    # vector = np.concatenate([positions.flatten(), coefficients])
+                    # # logging.info(
+                    # #     f"Projection: {vector@self.hess_f_N(coefficients, positions) @ direction_vector}"
+                    # # )
+                    # # logging.info(
+                    # #     f"Symmetry: {vector@self.hess_f_N(coefficients, positions) @ direction_vector-direction_vector@self.hess_f_N(coefficients, positions) @ vector}"
+                    # # )
+                    # for h in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8]:
+                    #     perturbed_p = positions + h * eta_p
+                    #     perturbed_p = self.project_into_domain(perturbed_p)
+                    #     perturbed_w = coefficients + h * eta_w
+                    #     neg_perturbed_p = positions - h * eta_p
+                    #     neg_perturbed_p = self.project_into_domain(neg_perturbed_p)
+                    #     neg_perturbed_w = coefficients - h * eta_w
+                    #     # grad_errors.append(
+                    #     #     np.linalg.norm(
+                    #     #         self.grad_j_N(coefficients, positions)
+                    #     #         @ direction_vector
+                    #     #         - (
+                    #     #             self.j_N(perturbed_w, perturbed_p)
+                    #     #             - self.j_N(neg_perturbed_w, neg_perturbed_p)
+                    #     #         )
+                    #     #         / (2 * h)
+                    #     #     )
+                    #     # )
+                    #     grad_e_errors.append(
+                    #         np.linalg.norm(
+                    #             self.grad_j_N(coefficients, positions)
+                    #             @ direction_vector_e
+                    #             - (
+                    #                 self.j_N(
+                    #                     coefficients + h * eta_w_og,
+                    #                     positions + h * eta_p_og,
+                    #                 )
+                    #                 - self.j_N(
+                    #                     coefficients - h * eta_w_og,
+                    #                     positions - h * eta_p_og,
+                    #                 )
+                    #             )
+                    #             / (2 * h)
+                    #         )
+                    #     )
+                    #     # hess_errors.append(
+                    #     #     np.linalg.norm(
+                    #     #         self.hess_f_N(coefficients, positions)
+                    #     #         @ direction_vector
+                    #     #         - (
+                    #     #             proj @ self.grad_j_N(perturbed_w, perturbed_p)
+                    #     #             - proj
+                    #     #             @ self.grad_j_N(neg_perturbed_w, neg_perturbed_p)
+                    #     #         )
+                    #     #         / (2 * h)
+                    #     #     )
+                    #     # )
+                    #     hess_e_errors.append(
+                    #         np.linalg.norm(
+                    #             self.hess_f_N(coefficients, positions)
+                    #             @ direction_vector_e
+                    #             - (
+                    #                 self.grad_j_N(
+                    #                     coefficients + h * eta_w_og,
+                    #                     positions + h * eta_p_og,
+                    #                 )
+                    #                 - self.grad_j_N(
+                    #                     coefficients - h * eta_w_og,
+                    #                     positions - h * eta_p_og,
+                    #                 )
+                    #             )
+                    #             / (2 * h)
+                    #         )
+                    #     )
+                    # # logging.info(f"grad error: {grad_errors}")
+                    # logging.info(f"grad e error: {grad_e_errors}")
+                    # # logging.info(f"hess error: {hess_errors}")
+                    # logging.info(f"hess e error: {hess_e_errors}")
                     try:
-                        e_vals = np.linalg.eigvals(
-                            self.hess_f_N(coefficients, positions)
-                        )
+                        if self.Omega_type == "sphere":
+                            tangential_base_matrix = self.full_tangential_base(
+                                positions
+                            )
+                            hesse_matrix = (
+                                tangential_base_matrix.T
+                                @ self.hess_f_N(coefficients, positions)
+                                @ tangential_base_matrix
+                            )
+                        else:
+                            hesse_matrix = self.hess_f_N(coefficients, positions)
+                        e_vals = np.linalg.eigvals(hesse_matrix)
                         logging.info(
                             f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
                         )
                     except np.linalg.LinAlgError:
                         pass
-                start_obj = self.j(u_lm)
+                newton_iters = 0
+                newton_type = "Newton"
+                start_obj = self.j_N(coefficients, positions)
                 if log_results:
                     logging.info(f"{k}: Newton step {0}: objective: {start_obj}")
-                for _ in range(10):
-                    positions_new, coefficients_new = self.newton_step(
-                        positions=positions, coefficients=coefficients
-                    )
-                    positions = positions_new.copy()
-                    coefficients = coefficients_new.copy()
-                    u_newton = Measure(support=positions, coefficients=coefficients)
-                    new_obj = self.j(u_newton)
+                while newton_iters < 10:
+                    # Newton loop
+                    if newton_type == "Newton":
+                        positions_new, coefficients_new = self.newton_step(
+                            positions=positions, coefficients=coefficients
+                        )
+                    else:
+                        positions_new, coefficients_new = self.gradient_step(
+                            positions=positions, coefficients=coefficients
+                        )
+                    new_obj = self.j_N(coefficients_new, positions_new)
                     if log_results:
                         logging.info(
-                            f"{k}: Newton step {_+1}: support: {len(coefficients)}, objective: {new_obj}"
+                            f"{k}: {newton_type} step {newton_iters+1}: support: {len(coefficients)}, objective: {new_obj}"
                         )
-                    if new_obj < start_obj:
+                    if (
+                        new_obj >= start_obj or np.isnan(new_obj)
+                    ) and newton_type == "Newton":
+                        # Newton failed, do gradient step
+                        positions_new, coefficients_new = self.gradient_step(
+                            positions=positions, coefficients=coefficients
+                        )
+                        new_obj = self.j_N(coefficients_new, positions_new)
+                        newton_type = "Gradient"
+                        if log_results:
+                            logging.info(
+                                f"{k}: {newton_type} step {newton_iters+1}: support: {len(coefficients)}, objective: {new_obj}"
+                            )
+                    if new_obj >= start_obj or np.isnan(new_obj):
+                        newton_iters = 10
+                    newton_iters += 1
+                    if newton_iters < 11:
                         start_obj = new_obj
-                    else:
-                        break
-            else:
-                u_newton = u_lm.copy()
+                        positions = positions_new.copy()
+                        coefficients = coefficients_new.copy()
+            u_newton = Measure(support=positions, coefficients=coefficients)
             all_iterates = [
                 u_newton,
                 u_coef,
@@ -400,18 +575,28 @@ class RNLGCG:
             us.append(u)
 
             if log_results:
-                logging.info(
-                    f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
-                )
+                if self.test_F:
+                    logging.info(
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, test_loss: {self.test_F(u):.3E} objective: {self.j(u):.14E}"
+                    )
+                else:
+                    logging.info(
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                    )
                 logging.info(
                     "============================================================================================="
                 )
             k += 1
-        if log_results:
+        if self.test_F:
+            logging.info(
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E}"
+            )
+        else:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
-            logging.info("=" * 100)
+        logging.info("=" * 100)
+        if log_results:
             logging.info("=" * 100)
             logging.info("=" * 100)
         return u, times, supports, objective_values, loss_values, us

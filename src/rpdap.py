@@ -34,6 +34,7 @@ class RPDAP:
         k_tilde: Callable = None,
         k_tilde_sigma: Callable = None,
         f: Callable = None,
+        test_F: Callable = None,
         grad_f: Callable = None,
         hess_f: Callable = None,
         kernel: Callable = None,
@@ -49,6 +50,7 @@ class RPDAP:
         self.kernel = kernel
         self.j = j
         self.f = f
+        self.test_F = test_F
         self.grad_f = grad_f
         self.hess_f = hess_f
         self.g = g
@@ -253,18 +255,28 @@ class RPDAP:
             us.append(u)
 
             if log_results:
-                logging.info(
-                    f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"  # , lipschitz: {lipschitz:.3E}"
-                )
+                if self.test_F:
+                    logging.info(
+                        f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E}, test_loss: {self.test_F(u):.3E}, objective {self.j(u):.12E}"
+                    )
+                else:
+                    logging.info(
+                        f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"
+                    )
                 logging.info(
                     "======================================================================"
                 )
             k += 1
-        if log_results:
+        if self.test_F:
+            logging.info(
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E}"
+            )
+        else:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
-            logging.info("=" * 100)
+        logging.info("=" * 100)
+        if log_results:
             logging.info("=" * 100)
             logging.info("=" * 100)
         return u, times, supports, objective_values, loss_values, us
