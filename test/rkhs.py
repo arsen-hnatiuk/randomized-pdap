@@ -244,14 +244,14 @@ def experiment():
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=20,
+        global_search_resolution=6,
         X=X,
         reproducing_kernel=reproducing_kernel,
         k_tilde=k_tilde,
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
         R=1.5,
-        sample_size=100,
+        sample_size=210,
     )
     exp_rpdap.newton_tolerance = (
         Omega[0][1] - Omega[0][0]
@@ -270,6 +270,7 @@ def experiment():
 
     # LPDAP
     logging.info(f"Computing LPDAP solution")
+    exp_rpdap.global_search_resolution = 6
     u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
         exp_rpdap.solve(
             tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
@@ -304,6 +305,11 @@ def experiment():
     )
 
     # RLPDAP
+    exp_rpdap.sampling_probability = 1 - 1e-16
+    exp_rpdap.newton_tolerance = (
+        Omega[0][1] - Omega[0][0]
+    ) / exp_rpdap.global_search_resolution
+    exp_rpdap.sample_size = 210
     rlpdap_supports = []
     rlpdap_objectives = []
     all_times_rlpdap = []
@@ -326,6 +332,7 @@ def experiment():
     ) / np.sqrt(10)
 
     # RNLGCG
+    exp_rnlgcg.sampling_probability = 1 - 1e-16
     rnlgcg_supports = []
     rnlgcg_objectives = []
     all_times_rnlgcg = []

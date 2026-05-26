@@ -19,11 +19,12 @@ results_dir.mkdir(parents=True, exist_ok=True)
 
 # Generate data and define functions
 
-Omega = np.array([[0, 1], [0, 1], [0, 1], [0, 1]])
-source_nbr = 20
-alpha = 1e-0
-observation_resolution = 4
-std_factor = 0.1
+Omega = np.array([[-1, 1]] * 3)
+source_nbr = 100
+observation_nbr = 100
+alpha = 1e-1
+observation_resolution = 7
+std_factor = 0.05
 rng = np.random.default_rng(seed=42)
 R = 0.05
 
@@ -42,37 +43,40 @@ def sample_domain(
     return sample
 
 
-true_sources = []
-while len(true_sources) < source_nbr:
-    point = sample_domain(1, Omega, rng).flatten()
-    if not len(true_sources):
-        true_sources.append(point)
-    elif not any(
-        np.linalg.norm(point - source) < 4 * R for source in true_sources
-    ) and not any(
-        np.min([np.abs(poi - bound[0]), np.abs(poi - bound[1])]) < 2 * R
-        for poi, bound in zip(point, Omega)
-    ):
-        true_sources.append(point)
-true_sources = np.array(true_sources)
+def distribute_points(points_nbr, separation):
+    to_return = []
+    while len(to_return) < points_nbr:
+        point = sample_domain(1, Omega, rng).flatten()
+        if not len(to_return):
+            to_return.append(point)
+        elif not any(
+            np.linalg.norm(point - old_point) < 2 * separation
+            for old_point in to_return
+        ) and not any(
+            np.min([np.abs(poi - bound[0]), np.abs(poi - bound[1])]) < separation
+            for poi, bound in zip(point, Omega)
+        ):
+            to_return.append(point)
+    return np.array(to_return)
+
+
+true_sources = distribute_points(source_nbr, 2 * R)
 true_weights = sample_domain(source_nbr, np.array([[-1, 1]]), rng).flatten()
 # weight_signs = np.sign(true_weights)
 # true_weights = weight_signs * (np.sqrt(np.abs(true_weights)))
 
+# observations = distribute_points(observation_nbr, 0.5 * R)
 observations = (
     np.array(
         np.meshgrid(
             *(
-                np.linspace(bound[0], bound[1], observation_resolution + 2)
+                np.linspace(bound[0], bound[1], observation_resolution + 2)[1:-1]
                 for bound in Omega
             )
         )
     )
     .reshape(len(Omega), -1)
     .T
-)
-observations = np.array(
-    [obs for obs in observations if all(obs != 0) and all(obs != 1)]
 )
 
 
@@ -146,32 +150,34 @@ u_hat = Measure(support=true_sources, coefficients=true_weights)
 target = u_hat.duality_pairing(kernel)
 
 g = lambda u: alpha * np.linalg.norm(u, ord=1)
-f = lambda y: 0.5 * np.linalg.norm(y - target) ** 2
-grad_f = lambda x: x - target
-hess_f = lambda x: np.identity(len(x))
+f = lambda y: (0.5 * np.linalg.norm(y - target) ** 2) / len(observations)
+grad_f = lambda x: (x - target) / len(observations)
+hess_f = lambda x: np.identity(len(x)) / len(observations)
 j = lambda u: f(u.duality_pairing(kernel)) + g(u.coefficients)
 
 
 def p(u):
     Ku = u.duality_pairing(kernel)
-    inner = Ku - target
+    inner = (Ku - target) / len(observations)
     return lambda x: -kernel(x) @ inner
 
 
 def grad_p(u):
-    inner = target - u.duality_pairing(kernel)
+    inner = (target - u.duality_pairing(kernel)) / len(observations)
     return lambda x: np.tensordot(grad_kernel(x), inner, axes=([1, 0]))
 
 
 def hess_p(u):
-    inner = target - u.duality_pairing(kernel)
+    inner = (target - u.duality_pairing(kernel)) / len(observations)
     return lambda x: np.tensordot(hess_kernel(x), inner, axes=([1, 0]))
 
 
 def j_N(coefs, positions):
     K_matrix = kernel(positions)
     grad_F = (K_matrix.T @ coefs).flatten() - target
-    return 0.5 * np.linalg.norm(grad_F) ** 2 + alpha * np.linalg.norm(coefs, ord=1)
+    return (0.5 * np.linalg.norm(grad_F) ** 2) / len(
+        observations
+    ) + alpha * np.linalg.norm(coefs, ord=1)
 
 
 def grad_j_N(coefs, positions):
@@ -204,8 +210,8 @@ def hess_f_N(coefs, positions):
                 coefs[i]
                 * coefs[j]
                 * np.matmul(grad_kappa_values[i].T, grad_kappa_values[j])
-            )
-            block_uu = np.dot(kappa_values[i], kappa_values[j])
+            ) / len(observations)
+            block_uu = np.dot(kappa_values[i], kappa_values[j]) / len(observations)
             if i == j:
                 block_xx -= coefs[i] * hess_p_vals[i]
 
@@ -221,7 +227,11 @@ def hess_f_N(coefs, positions):
             hesse_matrix[coefs_delay + j, coefs_delay + i] = block_uu
     for i in range(len(positions)):
         for j in range(len(positions)):
-            block_xu = coefs[i] * np.matmul(grad_kappa_values[i].T, kappa_values[j])
+            block_xu = (
+                coefs[i]
+                * np.matmul(grad_kappa_values[i].T, kappa_values[j])
+                / len(observations)
+            )
             if i == j:
                 block_xu -= grad_p_vals[i]
             # nabla_{x_i,u_j}
@@ -264,6 +274,26 @@ def bring_to_same_length(arrays):
     return new_arrays
 
 
+def compute_distances(u: Measure) -> tuple:
+    cought_25 = 0
+    cought_5 = 0
+    cought_1 = 0
+    for x in true_sources:
+        distances = np.linalg.norm(x - u.support, axis=1)
+        if any(distances < 0.025):
+            cought_25 += 1
+            cought_5 += 1
+            cought_1 += 1
+        elif any(distances < 0.05):
+            cought_5 += 1
+            cought_1 += 1
+        elif any(distances < 0.1):
+            cought_1 += 1
+    logging.info(
+        f"Number of true sources at disance 0.025: {cought_25}, 0.05: {cought_5}, 0.1: {cought_1}"
+    )
+
+
 def experiment():
     exp_rpdap = RPDAP(
         alpha=alpha,
@@ -279,6 +309,7 @@ def experiment():
         grad_p=grad_p,
         hess_p=hess_p,
         global_search_resolution=5,
+        sample_size=1000,
     )
     exp_rnlgcg = RNLGCG(
         target=target,
@@ -297,6 +328,7 @@ def experiment():
         alpha=alpha,
         Omega=Omega,
         global_search_resolution=5,
+        sample_size=1000,
         R=R,
     )
     exp_rpdap.newton_tolerance = (
@@ -308,78 +340,89 @@ def experiment():
 
     resolution = 1
 
-    # # PDAP
-    # logging.info(f"Computing PDAP solution")
-    # u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
-    #     tol=1e-12, sampling="deterministic", mode="exact", log_results=False
-    # )
+    # PDAP
+    logging.info(f"Computing PDAP solution")
+    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
+        tol=1e-12,
+        sampling="deterministic",
+        mode="exact",
+        log_results=False,
+    )
+    compute_distances(u_pdap)
 
-    # # LPDAP
-    # logging.info(f"Computing LPDAP solution")
-    # u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
-    #     exp_rpdap.solve(
-    #         tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
-    #     )
-    # )
+    # LPDAP
+    logging.info(f"Computing LPDAP solution")
+    u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
+        exp_rpdap.solve(
+            tol=1e-12,
+            sampling="deterministic",
+            mode="lazy",
+            log_results=False,
+        )
+    )
+    compute_distances(u_lpdap)
 
     # NLGCG
     logging.info(f"Computing NLGCG solution")
     u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
         exp_rnlgcg.solve(
-            tol=1e-12, sampling="deterministic", mode="exact", log_results=True
+            tol=1e-12,
+            sampling="deterministic",
+            mode="lazy",
+            log_results=False,
         )
     )
-    # logging.info(true_sources)
-    # logging.info(true_weights)
-    # logging.info(u_nlgcg.support)
-    # logging.info(u_nlgcg.coefficients)
-    # grad_p_u = grad_p(u_nlgcg)
-    # hess_p_u = hess_p(u_nlgcg)
-    # logging.info(
-    #     f"grad norms: {[np.linalg.norm(grad) for grad in grad_p_u(u_nlgcg.support)]}"
-    # )
-    # for coef, hess in zip(u_nlgcg.coefficients, hess_p_u(u_nlgcg.support)):
-    #     logging.info(f"Hessians: {np.sign(coef)*np.linalg.eigvals(hess)}")
+    compute_distances(u_nlgcg)
 
-    # # RPDAP
-    # rpdap_supports = []
-    # rpdap_objectives = []
-    # all_times_rpdap = []
-    # for i in range(10):
-    #     logging.info(f"Computing RPDAP solution {i+1}/10")
-    #     u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
-    #         exp_rpdap.solve(
-    #             tol=1e-12, sampling="stochastic", mode="exact", log_results=False
-    #         )
-    #     )
-    #     rpdap_objectives.append(objective_values_rpdap)
-    #     rpdap_supports.append(supports_rpdap)
-    #     all_times_rpdap.append(times_rpdap)
-    # rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
-    # rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
-    #     10
-    # )
+    # RPDAP
+    rpdap_supports = []
+    rpdap_objectives = []
+    all_times_rpdap = []
+    for i in range(10):
+        logging.info(f"Computing RPDAP solution {i+1}/10")
+        u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
+            exp_rpdap.solve(
+                tol=1e-12,
+                sampling="stochastic",
+                mode="exact",
+                log_results=False,
+            )
+        )
+        compute_distances(u_rpdap)
+        rpdap_objectives.append(objective_values_rpdap)
+        rpdap_supports.append(supports_rpdap)
+        all_times_rpdap.append(times_rpdap)
+    rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
+    rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
+        10
+    )
 
-    # # RLPDAP
-    # rlpdap_supports = []
-    # rlpdap_objectives = []
-    # all_times_rlpdap = []
-    # for i in range(10):
-    #     logging.info(f"Computing RLPDAP solution {i+1}/10")
-    #     u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
-    #         exp_rpdap.solve(
-    #             tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
-    #         )
-    #     )
-    #     rlpdap_objectives.append(objective_values_rlpdap)
-    #     rlpdap_supports.append(supports_rlpdap)
-    #     all_times_rlpdap.append(times_rlpdap)
-    # rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
-    # rlpdap_supports_ste = np.std(
-    #     bring_to_same_length(rlpdap_supports), axis=0
-    # ) / np.sqrt(10)
+    # RLPDAP
+    exp_rpdap.sampling_probability = 1 - 1e-16
+    rlpdap_supports = []
+    rlpdap_objectives = []
+    all_times_rlpdap = []
+    for i in range(10):
+        logging.info(f"Computing RLPDAP solution {i+1}/10")
+        u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
+            exp_rpdap.solve(
+                tol=1e-12,
+                sampling="stochastic",
+                mode="lazy",
+                log_results=False,
+            )
+        )
+        compute_distances(u_rlpdap)
+        rlpdap_objectives.append(objective_values_rlpdap)
+        rlpdap_supports.append(supports_rlpdap)
+        all_times_rlpdap.append(times_rlpdap)
+    rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
+    rlpdap_supports_ste = np.std(
+        bring_to_same_length(rlpdap_supports), axis=0
+    ) / np.sqrt(10)
 
     # RNLGCG
+    exp_rnlgcg.sampling_probability = 1 - 1e-16
     rnlgcg_supports = []
     rnlgcg_objectives = []
     all_times_rnlgcg = []
@@ -387,12 +430,16 @@ def experiment():
         logging.info(f"Computing RNLGCG solution {i+1}/10")
         u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
             exp_rnlgcg.solve(
-                tol=1e-12, sampling="stochastic", mode="exact", log_results=True
+                tol=1e-12,
+                sampling="stochastic",
+                mode="lazy",
+                log_results=False,
             )
         )
         rnlgcg_objectives.append(objective_values_rnlgcg)
         rnlgcg_supports.append(supports_rnlgcg)
         all_times_rnlgcg.append(times_rnlgcg)
+        compute_distances(u_rnlgcg)
     rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
     rnlgcg_supports_ste = np.std(
         bring_to_same_length(rnlgcg_supports), axis=0

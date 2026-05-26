@@ -210,7 +210,7 @@ def experiment():
         grad_p=grad_p,
         hess_p=hess_p,
         global_search_resolution=50,
-        sample_size=750,
+        sample_size=2000,
     )
     exp_rnlgcg = RNLGCG(
         target=target,
@@ -229,7 +229,7 @@ def experiment():
         alpha=alpha,
         Omega=Omega,
         global_search_resolution=50,
-        sample_size=750,
+        sample_size=2000,
         R=0.1,
     )
     exp_rpdap.newton_tolerance = (
@@ -283,6 +283,7 @@ def experiment():
     )
 
     # RLPDAP
+    exp_rpdap.sampling_probability = 1 - 1e-16
     rlpdap_supports = []
     rlpdap_objectives = []
     all_times_rlpdap = []
@@ -302,6 +303,7 @@ def experiment():
     ) / np.sqrt(10)
 
     # RNLGCG
+    exp_rnlgcg.sampling_probability = 1 - 1e-16
     rnlgcg_supports = []
     rnlgcg_objectives = []
     all_times_rnlgcg = []
@@ -476,7 +478,7 @@ def experiment():
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 100)
-    plt.xlim(0, 2.5)
+    plt.xlim(0, 3)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()
