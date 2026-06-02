@@ -1,7 +1,7 @@
 [project]
-name = "stochastic-pdap"
-version = "2024.0.0"
-requires-python = ">=3.9"
+name = "randomized-pdap"
+version = "2026.0.0"
+requires-python = ">=3.11"
 authors = [{ name = "Arsen Hnatiuk", email = "arsen.hnatiuk@hu-berlin.de" }]
 readme = "README.md"
 dynamic = ["dependencies"]
