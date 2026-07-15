@@ -407,49 +407,50 @@ def experiment(n_runs=5):
     #     n_runs
     # )
 
-    # PDAP
-    for res in [4]:
-        exp_rpdap.global_search_resolution = res
-        logging.info(f"Computing PDAP solution")
-        u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = (
-            exp_rpdap.solve(
-                tol=1e-18,
-                sampling="deterministic",
-                mode="exact",
-                log_results=False,
-                max_time=1800,
-            )
-        )
-        compute_distances(u_pdap)
+    # # PDAP
+    # for res in [4]:
+    #     exp_rpdap.global_search_resolution = res
+    #     logging.info(f"Computing PDAP solution")
+    #     u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = (
+    #         exp_rpdap.solve(
+    #             tol=1e-18,
+    #             sampling="deterministic",
+    #             mode="exact",
+    #             log_results=False,
+    #             max_time=1800,
+    #         )
+    #     )
+    #     compute_distances(u_pdap)
 
     # # RLPDAP
     # exp_rpdap.newton_tolerance = 0.2
     # exp_rpdap.sampling_probability = 1 - 1e-16
-    # exp_rpdap.sample_size = 2250
-    # rlpdap_supports = []
-    # rlpdap_objectives = []
-    # all_times_rlpdap = []
-    # for i in range(n_runs):
-    #     logging.info(f"Computing RLPDAP solution {i+1}/{n_runs}")
-    #     u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
-    #         exp_rpdap.solve(
-    #             tol=1e-12,
-    #             sampling="stochastic",
-    #             mode="lazy",
-    #             log_results=False,
+    # for sample_size in [2250]:
+    #     exp_rpdap.sample_size = sample_size
+    #     rlpdap_supports = []
+    #     rlpdap_objectives = []
+    #     all_times_rlpdap = []
+    #     for i in range(1):
+    #         logging.info(f"Computing RLPDAP solution {i+1}/{n_runs}")
+    #         u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
+    #             exp_rpdap.solve(
+    #                 tol=1e-12,
+    #                 sampling="stochastic",
+    #                 mode="lazy",
+    #                 log_results=False,
+    #             )
     #         )
-    #     )
-    #     compute_distances(u_rlpdap)
-    #     rlpdap_objectives.append(objective_values_rlpdap)
-    #     rlpdap_supports.append(supports_rlpdap)
-    #     all_times_rlpdap.append(times_rlpdap)
-    # rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
-    # rlpdap_supports_ste = np.std(
-    #     bring_to_same_length(rlpdap_supports), axis=0
-    # ) / np.sqrt(n_runs)
+    #         compute_distances(u_rlpdap)
+    #         rlpdap_objectives.append(objective_values_rlpdap)
+    #         rlpdap_supports.append(supports_rlpdap)
+    #         all_times_rlpdap.append(times_rlpdap)
+    #     rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
+    #     rlpdap_supports_ste = np.std(
+    #         bring_to_same_length(rlpdap_supports), axis=0
+    #     ) / np.sqrt(n_runs)
 
     # # LPDAP
-    # for res in [6]:
+    # for res in [9]:
     #     exp_rpdap.global_search_resolution = res
     #     logging.info(f"Computing LPDAP solution")
     #     u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
@@ -465,44 +466,44 @@ def experiment(n_runs=5):
 
     # # RNLGCG
     # exp_rnlgcg.sampling_probability = 1 - 1e-16
-    # exp_rnlgcg.sample_size = 2250
-    # rnlgcg_supports = []
-    # rnlgcg_objectives = []
-    # all_times_rnlgcg = []
-    # for i in range(n_runs):
-    #     logging.info(f"Computing RNLGCG solution {i+1}/{n_runs}")
-    #     u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
-    #         exp_rnlgcg.solve(
-    #             tol=1e-12,
-    #             sampling="stochastic",
-    #             mode="lazy",
-    #             log_results=False,
-    #             # max_time=1200,
+    # for sample_size in [250, 2250]:
+    #     exp_rnlgcg.sample_size = sample_size
+    #     rnlgcg_supports = []
+    #     rnlgcg_objectives = []
+    #     all_times_rnlgcg = []
+    #     for i in range(1):
+    #         logging.info(f"Computing RNLGCG solution {i+1}/{n_runs}")
+    #         u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
+    #             exp_rnlgcg.solve(
+    #                 tol=1e-12,
+    #                 sampling="stochastic",
+    #                 mode="lazy",
+    #                 log_results=False,
+    #             )
     #         )
-    #     )
-    #     rnlgcg_objectives.append(objective_values_rnlgcg)
-    #     rnlgcg_supports.append(supports_rnlgcg)
-    #     all_times_rnlgcg.append(times_rnlgcg)
-    #     compute_distances(u_rnlgcg)
-    # rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
-    # rnlgcg_supports_ste = np.std(
-    #     bring_to_same_length(rnlgcg_supports), axis=0
-    # ) / np.sqrt(n_runs)
+    #         rnlgcg_objectives.append(objective_values_rnlgcg)
+    #         rnlgcg_supports.append(supports_rnlgcg)
+    #         all_times_rnlgcg.append(times_rnlgcg)
+    #         compute_distances(u_rnlgcg)
+    #     rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
+    #     rnlgcg_supports_ste = np.std(
+    #         bring_to_same_length(rnlgcg_supports), axis=0
+    #     ) / np.sqrt(n_runs)
 
-    # # NLGCG
-    # logging.info(f"Computing NLGCG solution")
-    # for res in [3, 4, 5]:
-    #     exp_rnlgcg.global_search_resolution = res
-    #     u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
-    #         exp_rnlgcg.solve(
-    #             tol=1e-12,
-    #             sampling="deterministic",
-    #             mode="lazy",
-    #             log_results=False,
-    #             max_time=1800,
-    #         )
-    #     )
-    #     compute_distances(u_nlgcg)
+    # NLGCG
+    logging.info(f"Computing NLGCG solution")
+    for res in [7, 8, 9]:
+        exp_rnlgcg.global_search_resolution = res
+        u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
+            exp_rnlgcg.solve(
+                tol=1e-18,
+                sampling="deterministic",
+                mode="lazy",
+                log_results=False,
+                max_time=1200,
+            )
+        )
+        compute_distances(u_nlgcg)
 
     # optimum = (
     #     min(
