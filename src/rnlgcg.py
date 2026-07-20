@@ -27,6 +27,7 @@ class RNLGCG:
         Omega: np.ndarray,
         global_search_resolution: int,  # Only for deterministic grid in global search
         R: float,
+        objective_offset: float = 0,
         j_N: Callable = None,
         target: np.ndarray = np.array([]),
         X: np.ndarray = np.array([]),
@@ -74,6 +75,7 @@ class RNLGCG:
         )  # Bound on the norm of iterates
         self.M = self.M_0
         self.R = R
+        self.objective_offset = objective_offset
         self.global_search_resolution = global_search_resolution
         self.grad_j_N = grad_j_N
         self.machine_precision = 1e-12
@@ -85,6 +87,7 @@ class RNLGCG:
         self.grad_batch = grad_batch
         self.sample_size = sample_size
         self.sampling_probability = sampling_probability
+        self.optimality_count = 1
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -119,24 +122,34 @@ class RNLGCG:
         u_plus = candidates[best_value].copy()
         return u_plus
 
+    def diff_matrix(
+        self, fct: Callable, a: np.ndarray, b: np.ndarray, output_dim: tuple = ()
+    ):
+        final_dim = [len(a), len(b)] + list(output_dim)
+        difference_matrix = a[:, None, :] - b[None, :, :]
+        in_2d = difference_matrix.reshape(-1, self.Omega.shape[0])
+        applied = fct(in_2d)
+        reshaped = applied.reshape(*final_dim)
+        return reshaped  # shape=(len(a), len(b), *output_dim)
+
+    def t_vector(self, fct: Callable, a: np.ndarray, output_dim: tuple = ()):
+        reshaped = self.diff_matrix(fct, self.X, a, output_dim)
+        summed = np.sum(reshaped, axis=0) / len(self.X)
+        return summed  # shape=(len(a), *output_dim)
+
     def finite_dimensional_step_rkhs(
         self, u: Measure, log_results: bool = True
     ) -> Measure:
-        support = u.support.flatten()
-        diff_support = np.subtract.outer(support, support)
-        hessian = self.k_tilde_sigma(diff_support)
-        diff_X = np.subtract.outer(self.X, support)
-        target_part = self.k_tilde(diff_X)
+        support = u.support
+        hessian = self.diff_matrix(self.k_tilde_sigma, support, support)
+        target_part = self.t_vector(self.k_tilde, support)
         finite_j = (
             lambda weights: 0.5 * weights.T @ hessian @ weights
-            - np.sum(target_part @ weights) / len(self.X)
+            - target_part @ weights
             + self.alpha * np.linalg.norm(weights, ord=1)
-            + 1
+            + self.objective_offset
         )
-        local_p = (
-            lambda weights: np.sum(target_part, axis=0) / len(self.X)
-            - hessian @ weights
-        )
+        local_p = lambda weights: target_part - hessian @ weights
         u_0 = u.coefficients.copy()
         ssn = SSN_RKHS(
             alpha=self.alpha,
@@ -337,9 +350,13 @@ class RNLGCG:
         objective_values = [self.j(u_0)]
         u = u_0.copy()
         phi_val = tol + 1
+        consecutive_optimums = 0
         loss_values = []
         us = []
-        while phi_val > tol and (time.perf_counter() - initial_time) < max_time:
+        while (
+            consecutive_optimums < self.optimality_count
+            and (time.perf_counter() - initial_time) < max_time
+        ):
             success = "N/A"
             u_plus = u.copy()
             p_u = self.p(u_plus)
@@ -355,10 +372,18 @@ class RNLGCG:
                 temperature=temperature,
                 log_results=log_results,
             )
-            if phi_val > tol:
-                u = u_gcg.copy()
+            if phi_val < tol:
+                if sampling == "stochastic":
+                    consecutive_optimums += 1
+                else:
+                    consecutive_optimums += self.optimality_count
             else:
+                consecutive_optimums = 0
+            if consecutive_optimums >= self.optimality_count:
                 break
+            else:
+                u = u_gcg.copy()
+
             u_coef = self.finite_dimensional_step(
                 u,
                 log_results,
@@ -397,9 +422,9 @@ class RNLGCG:
                     #         f"Hessians: {np.sign(coef)*np.linalg.eigvals(projected_hess)}"
                     #     )
 
-                    # grad_errors = []
+                    # # grad_errors = []
                     # grad_e_errors = []
-                    # hess_errors = []
+                    # # hess_errors = []
                     # hess_e_errors = []
                     # eta_p_og = np.random.random(positions.shape)
                     # eta_w_og = np.random.random(coefficients.shape)
@@ -408,20 +433,20 @@ class RNLGCG:
                     # # logging.info(
                     # #     f"hess old vs new: {np.linalg.norm(self.hess_f_N_a(eta_w, eta_p) - self.hess_f_N(eta_w, eta_p))}"
                     # # )
-                    # projections = [
-                    #     np.eye(len(position)) - np.outer(position, position)
-                    #     for position in positions
-                    # ]
-                    # projections.append(np.eye(len(coefficients)))
-                    # proj = sp.linalg.block_diag(*projections)
-                    # for i, point in enumerate(positions):
-                    #     e_p = eta_p[i].copy()
-                    #     e_p -= point * (point @ e_p)
-                    #     e_p /= np.linalg.norm(e_p)
-                    #     eta_p[i] = e_p.copy()
-                    # direction_vector = np.concatenate([eta_p.flatten(), eta_w])
+                    # # projections = [
+                    # #     np.eye(len(position)) - np.outer(position, position)
+                    # #     for position in positions
+                    # # ]
+                    # # projections.append(np.eye(len(coefficients)))
+                    # # proj = sp.linalg.block_diag(*projections)
+                    # # for i, point in enumerate(positions):
+                    # #     e_p = eta_p[i].copy()
+                    # #     e_p -= point * (point @ e_p)
+                    # #     e_p /= np.linalg.norm(e_p)
+                    # #     eta_p[i] = e_p.copy()
+                    # # direction_vector = np.concatenate([eta_p.flatten(), eta_w])
                     # direction_vector_e = np.concatenate([eta_p_og.flatten(), eta_w_og])
-                    # vector = np.concatenate([positions.flatten(), coefficients])
+                    # # vector = np.concatenate([positions.flatten(), coefficients])
                     # # logging.info(
                     # #     f"Projection: {vector@self.hess_f_N(coefficients, positions) @ direction_vector}"
                     # # )
@@ -429,12 +454,12 @@ class RNLGCG:
                     # #     f"Symmetry: {vector@self.hess_f_N(coefficients, positions) @ direction_vector-direction_vector@self.hess_f_N(coefficients, positions) @ vector}"
                     # # )
                     # for h in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8]:
-                    #     perturbed_p = positions + h * eta_p
-                    #     perturbed_p = self.project_into_domain(perturbed_p)
-                    #     perturbed_w = coefficients + h * eta_w
-                    #     neg_perturbed_p = positions - h * eta_p
-                    #     neg_perturbed_p = self.project_into_domain(neg_perturbed_p)
-                    #     neg_perturbed_w = coefficients - h * eta_w
+                    #     # perturbed_p = positions + h * eta_p
+                    #     # perturbed_p = self.project_into_domain(perturbed_p)
+                    #     # perturbed_w = coefficients + h * eta_w
+                    #     # neg_perturbed_p = positions - h * eta_p
+                    #     # neg_perturbed_p = self.project_into_domain(neg_perturbed_p)
+                    #     # neg_perturbed_w = coefficients - h * eta_w
                     #     # grad_errors.append(
                     #     #     np.linalg.norm(
                     #     #         self.grad_j_N(coefficients, positions)
@@ -496,6 +521,7 @@ class RNLGCG:
                     # logging.info(f"grad e error: {grad_e_errors}")
                     # # logging.info(f"hess error: {hess_errors}")
                     # logging.info(f"hess e error: {hess_e_errors}")
+
                     try:
                         if self.Omega_type == "sphere":
                             tangential_base_matrix = self.full_tangential_base(
@@ -573,6 +599,10 @@ class RNLGCG:
             else:
                 loss_values.append(None)
             us.append(u)
+
+            if abs(objective_values[-1] - 2.19579562380195) < 1e-10:
+                logging.info(times[-1])
+                break
 
             if log_results:
                 if self.test_F:

@@ -25,6 +25,7 @@ class RPDAP:
         grad_p: Callable,
         hess_p: Callable,
         global_search_resolution: int,
+        objective_offset: float = 0,
         newton_tolerance: float = 5e-2,
         M: float = 1e6,
         ssn_steps: int = 100,
@@ -61,6 +62,7 @@ class RPDAP:
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.M = M  # Bound on the norm of iterates
         self.machine_precision = 1e-12
+        self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
         self.newton_tolerance = newton_tolerance
@@ -108,24 +110,34 @@ class RPDAP:
         u_plus = candidates[best_value].copy()
         return u_plus
 
+    def diff_matrix(
+        self, fct: Callable, a: np.ndarray, b: np.ndarray, output_dim: tuple = ()
+    ):
+        final_dim = [len(a), len(b)] + list(output_dim)
+        difference_matrix = a[:, None, :] - b[None, :, :]
+        in_2d = difference_matrix.reshape(-1, self.Omega.shape[0])
+        applied = fct(in_2d)
+        reshaped = applied.reshape(*final_dim)
+        return reshaped  # shape=(len(a), len(b), *output_dim)
+
+    def t_vector(self, fct: Callable, a: np.ndarray, output_dim: tuple = ()):
+        reshaped = self.diff_matrix(fct, self.X, a, output_dim)
+        summed = np.sum(reshaped, axis=0) / len(self.X)
+        return summed  # shape=(len(a), *output_dim)
+
     def finite_dimensional_step_rkhs(
         self, u: Measure, log_results: bool = True
     ) -> Measure:
-        support = u.support.flatten()
-        diff_support = np.subtract.outer(support, support)
-        hessian = self.k_tilde_sigma(diff_support)
-        diff_X = np.subtract.outer(self.X, support)
-        target_part = self.k_tilde(diff_X)
+        support = u.support
+        hessian = self.diff_matrix(self.k_tilde_sigma, support, support)
+        target_part = self.t_vector(self.k_tilde, support)
         finite_j = (
             lambda weights: 0.5 * weights.T @ hessian @ weights
-            - np.sum(target_part @ weights) / len(self.X)
+            - target_part @ weights
             + self.alpha * np.linalg.norm(weights, ord=1)
-            + 1
+            + self.objective_offset
         )
-        local_p = (
-            lambda weights: np.sum(target_part, axis=0) / len(self.X)
-            - hessian @ weights
-        )
+        local_p = lambda weights: target_part - hessian @ weights
         u_0 = u.coefficients.copy()
         ssn = SSN_RKHS(
             alpha=self.alpha,
@@ -253,6 +265,10 @@ class RPDAP:
             else:
                 loss_values.append(None)
             us.append(u)
+
+            if abs(objective_values[-1] - 2.19579562380195) < 1e-10:
+                logging.info(times[-1])
+                break
 
             if log_results:
                 if self.test_F:
