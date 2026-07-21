@@ -28,7 +28,7 @@ class RPDAP:
         objective_offset: float = 0,
         newton_tolerance: float = 5e-2,
         M: float = 1e6,
-        ssn_steps: int = 100,
+        ssn_steps: int = 1000,
         target: np.ndarray = np.array([]),
         X: np.ndarray = np.array([]),
         reproducing_kernel: Callable = None,
@@ -150,13 +150,25 @@ class RPDAP:
             log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
-        del ssn
+        # del ssn
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
         )
         candidates = [u_plus, u]
         values = [self.j(u_) for u_ in candidates]
+
+        if values[0] > values[1]:
+            logging.warning(u_0)
+            logging.warning(ssn.Psi(u_0))
+
+        # logging.info(ssn.j(ssn_solution))
+        # logging.info(self.j(u_plus))
+        # logging.info(self.M)
+        if ssn.Psi(ssn_solution) < 0:
+            logging.warning("&" * 100)
+            logging.warning(ssn.Psi(ssn_solution))
+
         best_value = np.argmin(values)
         u_plus = candidates[best_value].copy()
         return u_plus
@@ -211,6 +223,7 @@ class RPDAP:
     def solve(
         self,
         tol: float,
+        optimum: float = 0,
         sampling: str = "stochastic",
         mode: str = "lazy",
         temperature: float = 1.0,
@@ -227,23 +240,44 @@ class RPDAP:
         else:
             epsilon = 1e100
         phi_val = np.inf
+        if mode == "lazy":
+            criterion = epsilon
+        else:
+            criterion = phi_val
         u_plus = u * 1
         p_u = self.p(u)
         q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         k = 0
         initial_time = time.perf_counter()
+        search_time = 0
+        coef_time = 0
         times = []
         supports = []
         objective_values = []
         loss_values = []
         us = []
-        while phi_val > tol and (time.perf_counter() - initial_time) < max_time:
+        while criterion > tol and (time.perf_counter() - initial_time) < max_time:
             if len(u_plus.coefficients):
+                t = time.perf_counter()
                 u = self.finite_dimensional_step(u_plus, log_results)
+                coef_time += time.perf_counter() - t
                 p_u = self.p(u)
                 q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
                 self.M = float(self.j(u) / self.alpha)
 
+                if self.j(u) > objective_values[-1] + 1e-12:
+                    logging.warning(
+                        f"previous: {objective_values[-1]}, new: {self.j(u)}, gcg: {self.j(u_plus)}"
+                    )
+                    break
+                if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
+                    u.coefficients, ord=1
+                ) > self.M:
+                    logging.warning(
+                        f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
+                    )
+
+            t = time.perf_counter()
             u_plus, success, epsilon, phi_val = self.gcg_step(
                 u=u,
                 k=k,
@@ -255,6 +289,12 @@ class RPDAP:
                 temperature=temperature,
                 log_results=log_results,
             )
+            search_time += time.perf_counter() - t
+
+            if mode == "lazy":
+                criterion = epsilon
+            else:
+                criterion = phi_val
 
             # Update metrics
             times.append(time.perf_counter() - initial_time)
@@ -266,7 +306,7 @@ class RPDAP:
                 loss_values.append(None)
             us.append(u)
 
-            if abs(objective_values[-1] - 2.19579562380195) < 1e-10:
+            if abs(objective_values[-1] - optimum) < 1e-10:
                 logging.info(times[-1])
                 break
 
@@ -291,6 +331,7 @@ class RPDAP:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
             )
+            logging.info(f"search time: {search_time:.3E}, coef time: {coef_time:.3E}")
         logging.info("=" * 100)
         if log_results:
             logging.info("=" * 100)

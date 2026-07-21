@@ -47,7 +47,7 @@ class RNLGCG:
         sample_size: int = 1000,
         sampling_probability: float = 0.99,
         M: float = 1e6,
-        ssn_steps: int = 100,
+        ssn_steps: int = 1000,
         newton_tolerance: float = 5e-2,  # Tolerance for Newton steps in Global Search
     ) -> None:
         self.target = target
@@ -87,7 +87,6 @@ class RNLGCG:
         self.grad_batch = grad_batch
         self.sample_size = sample_size
         self.sampling_probability = sampling_probability
-        self.optimality_count = 1
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -162,13 +161,25 @@ class RNLGCG:
             log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
-        del ssn
+        # del ssn
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
         )
         candidates = [u_plus, u]
         values = [self.j(u_) for u_ in candidates]
+
+        if values[0] > values[1]:
+            logging.warning(u_0)
+            logging.warning(ssn.Psi(u_0))
+
+        # logging.info(ssn.j(ssn_solution))
+        # logging.info(self.j(u_plus))
+        # logging.info(self.M)
+        if ssn.Psi(ssn_solution) < 0:
+            logging.warning("&" * 100)
+            logging.warning(ssn.Psi(ssn_solution))
+
         best_value = np.argmin(values)
         u_plus = candidates[best_value].copy()
         return u_plus
@@ -331,6 +342,7 @@ class RNLGCG:
     def solve(
         self,
         tol: float,
+        optimum: float = 0,
         sampling: str = "stochastic",
         u_0: Measure = Measure(),
         max_time: float = 3600.0,
@@ -345,52 +357,34 @@ class RNLGCG:
             epsilon = 1e100
         k = 0
         initial_time = time.perf_counter()
+        search_time = 0
+        merging_time = 0
+        newton_time = 0
+        coef_time = 0
         times = [time.perf_counter() - initial_time]
         supports = [0]
         objective_values = [self.j(u_0)]
-        u = u_0.copy()
+        u_plus = u_0.copy()
         phi_val = tol + 1
-        consecutive_optimums = 0
+        if mode == "lazy":
+            criterion = epsilon
+        else:
+            criterion = phi_val
         loss_values = []
         us = []
-        while (
-            consecutive_optimums < self.optimality_count
-            and (time.perf_counter() - initial_time) < max_time
-        ):
-            success = "N/A"
-            u_plus = u.copy()
-            p_u = self.p(u_plus)
-            q_u = self.g(u_plus.coefficients) - u_plus.duality_pairing(p_u)
-            u_gcg, success, epsilon, phi_val = self.lgcg_step(
-                u=u_plus,
-                k=k,
-                sampling=sampling,
-                mode=mode,
-                epsilon=epsilon,
-                q_u=q_u,
-                p_u=p_u,
-                temperature=temperature,
-                log_results=log_results,
-            )
-            if phi_val < tol:
-                if sampling == "stochastic":
-                    consecutive_optimums += 1
-                else:
-                    consecutive_optimums += self.optimality_count
-            else:
-                consecutive_optimums = 0
-            if consecutive_optimums >= self.optimality_count:
-                break
-            else:
-                u = u_gcg.copy()
+        while criterion > tol and (time.perf_counter() - initial_time) < max_time:
+            if len(u_plus.coefficients):
+                t = time.perf_counter()
+                u_coef = self.finite_dimensional_step(
+                    u_plus,
+                    log_results,
+                )
+                coef_time += time.perf_counter() - t
+                self.M = float(self.j(u_coef) / self.alpha)
+                t = time.perf_counter()
+                u_lm = self.local_merging(u_coef)
+                merging_time += time.perf_counter() - t
 
-            u_coef = self.finite_dimensional_step(
-                u,
-                log_results,
-            )
-            self.M = float(self.j(u_coef) / self.alpha)
-            u_lm = self.local_merging(u_coef)
-            if len(u_lm.coefficients):
                 coefficients = u_lm.coefficients
                 positions = u_lm.support
                 if log_results:
@@ -542,6 +536,7 @@ class RNLGCG:
                         pass
                 newton_iters = 0
                 newton_type = "Newton"
+                t = time.perf_counter()
                 start_obj = self.j_N(coefficients, positions)
                 if log_results:
                     logging.info(f"{k}: Newton step {0}: objective: {start_obj}")
@@ -574,21 +569,56 @@ class RNLGCG:
                                 f"{k}: {newton_type} step {newton_iters+1}: support: {len(coefficients)}, objective: {new_obj}"
                             )
                     if new_obj >= start_obj or np.isnan(new_obj):
-                        newton_iters = 10
+                        break
                     newton_iters += 1
                     if newton_iters < 11:
                         start_obj = new_obj
                         positions = positions_new.copy()
                         coefficients = coefficients_new.copy()
-            u_newton = Measure(support=positions, coefficients=coefficients)
-            all_iterates = [
-                u_newton,
-                u_coef,
-                u_lm,
-            ]
-            iterate_values = [self.j(iterate) for iterate in all_iterates]
-            choice_index = np.nanargmin(iterate_values)
-            u = all_iterates[choice_index].copy()
+                newton_time += time.perf_counter() - t
+                u_newton = Measure(support=positions, coefficients=coefficients)
+                all_iterates = [
+                    u_newton,
+                    u_coef,
+                    u_lm,
+                ]
+                iterate_values = [self.j(iterate) for iterate in all_iterates]
+                choice_index = np.nanargmin(iterate_values)
+                u = all_iterates[choice_index].copy()
+            else:
+                u = u_plus.copy()
+                choice_index = "N/A"
+
+            p_u = self.p(u)
+            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
+            t = time.perf_counter()
+            u_plus, success, epsilon, phi_val = self.lgcg_step(
+                u=u,
+                k=k,
+                sampling=sampling,
+                mode=mode,
+                epsilon=epsilon,
+                q_u=q_u,
+                p_u=p_u,
+                temperature=temperature,
+                log_results=log_results,
+            )
+            search_time += time.perf_counter() - t
+
+            if self.j(u) > objective_values[-1] + 1e-12:
+                logging.warning("Objective increase")
+                break
+            if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
+                u.coefficients, ord=1
+            ) > self.M:
+                logging.warning(
+                    f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
+                )
+
+            if mode == "lazy":
+                criterion = epsilon
+            else:
+                criterion = phi_val
 
             # Update metrics
             times.append(time.perf_counter() - initial_time)
@@ -600,10 +630,12 @@ class RNLGCG:
                 loss_values.append(None)
             us.append(u)
 
-            if abs(objective_values[-1] - 2.19579562380195) < 1e-10:
-                logging.info(times[-1])
+            if abs(objective_values[-1] - optimum) < 1e-10:
+                if log_results:
+                    logging.info("Optimum reached")
                 break
 
+            # logging.info(objective_values[-1] - self.g(u.coefficients))
             if log_results:
                 if self.test_F:
                     logging.info(
@@ -624,6 +656,9 @@ class RNLGCG:
         else:
             logging.info(
                 f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+            )
+            logging.info(
+                f"search time: {search_time:.3E}, coef time: {coef_time:.3E}, merging time: {merging_time:.3E}, newton time: {newton_time:.3E}"
             )
         logging.info("=" * 100)
         if log_results:

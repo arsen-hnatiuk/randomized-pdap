@@ -32,7 +32,7 @@ class SSN_RKHS:
         self.maximum_iterations = maximum_iterations
         self.log_results = log_results
 
-    def Psi(self, u: np.ndarray) -> np.ndarray:
+    def Psi(self, u: np.ndarray) -> float:
         # sup_v <p(u),v-u>+g(u)-g(v)
         u = u.copy()
         p = self.p(u)

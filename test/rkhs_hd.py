@@ -20,16 +20,17 @@ results_dir.mkdir(parents=True, exist_ok=True)
 
 # Generate data and define functions
 
-objective_offset = 30
-X_size = 1000
-kernel_variance = 0.0001
-reproducing_variance = 0.01
-source_nbr = 20
+objective_offset = 10  # 30
+X_size = 1000  # 1000
+kernel_variance = 0.01  # 0.0001
+reproducing_variance = 0.0001  # 0.01
+source_nbr = 20  # 20
 R = 0.1
 rng = np.random.default_rng(seed=43)
-omega_dim = 5
+omega_dim = 5  # 5
 Omega = np.array([[-1, 1]] * omega_dim)
-alpha = 1e-0
+alpha = 3.5  # 1e-0
+optimum = 6.97062025791239
 
 
 def sample_domain(
@@ -65,8 +66,8 @@ def distribute_points(points_nbr, separation):
 
 true_sources = distribute_points(source_nbr, 2 * R)
 true_weights = sample_domain(source_nbr, np.array([[0.2, 1]]), rng).flatten()
-logging.info(true_sources)
-logging.info(true_weights)
+# logging.info(true_sources)
+# logging.info(true_weights)
 
 
 def abstract_gaussian(mean: float, variance: float):
@@ -138,6 +139,7 @@ hess_k_tilde_sigma = abstract_gaussian_hess(
 # generate target
 rng = np.random.default_rng(64)
 peak_distribution = rng.multinomial(X_size, true_weights / np.sum(true_weights))
+# logging.info(peak_distribution)
 barycenters = []
 sample = []
 for i, peak_number in enumerate(peak_distribution):
@@ -148,9 +150,9 @@ for i, peak_number in enumerate(peak_distribution):
     )
     barycenters.append(np.mean(local_sample, axis=0))
     sample += list(local_sample)
-logging.info(np.linalg.norm(np.array(barycenters) - true_sources, axis=1))
+# logging.info(np.linalg.norm(np.array(barycenters) - true_sources, axis=1))
 X = np.array(sample)
-logging.info(X)
+# logging.info(X)
 
 
 def diff_matrix(fct: Callable, a: np.ndarray, b: np.ndarray, output_dim: tuple = ()):
@@ -335,10 +337,10 @@ def compute_distances(u: Measure) -> tuple:
     for x in true_sources:
         distances = np.linalg.norm(x - u.support, axis=1)
         for i in range(10):
-            if any(distances < 0.001 * (i + 1)):
+            if any(distances < 0.01 * (i + 1)):
                 cought[i:] += 1
                 break
-    logging.info(f"Number of true sources at distance 0.001*i: {cought}")
+    logging.info(f"Number of true sources at distance 0.01*i: {cought}")
 
 
 def experiment(n_runs=5):
@@ -385,6 +387,9 @@ def experiment(n_runs=5):
     resolution = 0.1
 
     # RPDAP
+    exp_rpdap.sampling_probability = 1 - 1e-16
+    exp_rpdap.sample_size = 200
+    exp_rpdap.newton_tolerance = 0.5
     rpdap_supports = []
     rpdap_objectives = []
     all_times_rpdap = []
@@ -392,7 +397,12 @@ def experiment(n_runs=5):
         logging.info(f"Computing RPDAP solution {i+1}/{n_runs}")
         u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
             exp_rpdap.solve(
-                tol=1e-12, sampling="stochastic", mode="exact", log_results=False
+                tol=1e-13,
+                sampling="stochastic",
+                mode="exact",
+                log_results=False,
+                max_time=3600,
+                # optimum=optimum,
             )
         )
         rpdap_objectives.append(objective_values_rpdap)
@@ -404,20 +414,23 @@ def experiment(n_runs=5):
         n_runs
     )
 
-    # # PDAP
-    # logging.info(f"Computing PDAP solution")
-    # u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
-    #     tol=1e-12,
-    #     sampling="deterministic",
-    #     mode="exact",
-    #     log_results=False,
-    #     max_time=600,
-    # )
-    # compute_distances(u_pdap)
+    # PDAP
+    logging.info(f"Computing PDAP solution")
+    exp_rpdap.global_search_resolution = 5
+    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
+        tol=1e-12,
+        sampling="deterministic",
+        mode="exact",
+        log_results=False,
+        max_time=3600,
+        # optimum=optimum,
+    )
+    compute_distances(u_pdap)
 
     # # RLPDAP
     # exp_rpdap.sampling_probability = 1 - 1e-16
-    # exp_rpdap.sample_size = 1000
+    # exp_rpdap.sample_size = 250
+    # exp_rpdap.newton_tolerance = 0.5
     # rlpdap_supports = []
     # rlpdap_objectives = []
     # all_times_rlpdap = []
@@ -428,7 +441,7 @@ def experiment(n_runs=5):
     #             tol=1e-12,
     #             sampling="stochastic",
     #             mode="lazy",
-    #             log_results=True,
+    #             log_results=False,
     #         )
     #     )
     #     rlpdap_objectives.append(objective_values_rlpdap)
@@ -452,19 +465,20 @@ def experiment(n_runs=5):
 
     # # RNLGCG
     # exp_rnlgcg.sampling_probability = 1 - 1e-16
-    # exp_rnlgcg.sample_size = 1000
+    # exp_rnlgcg.sample_size = 250
+    # exp_rnlgcg.newton_tolerance = 0.6
     # rnlgcg_supports = []
     # rnlgcg_objectives = []
     # all_times_rnlgcg = []
-    # for i in range(n_runs):
+    # for i in range(1):
     #     logging.info(f"Computing RNLGCG solution {i+1}/{n_runs}")
     #     u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
     #         exp_rnlgcg.solve(
     #             tol=1e-12,
     #             sampling="stochastic",
     #             mode="lazy",
-    #             log_results=False,
-    #             max_time=60,
+    #             log_results=True,
+    #             # max_time=600,
     #         )
     #     )
     #     rnlgcg_objectives.append(objective_values_rnlgcg)
@@ -478,13 +492,14 @@ def experiment(n_runs=5):
 
     # # NLGCG
     # logging.info(f"Computing NLGCG solution")
+    # exp_rnlgcg.global_search_resolution = 5
     # u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
     #     exp_rnlgcg.solve(
     #         tol=1e-12,
     #         sampling="deterministic",
     #         mode="lazy",
-    #         log_results=False,
-    #         max_time=60,
+    #         log_results=True,
+    #         max_time=600,
     #     )
     # )
     # compute_distances(u_nlgcg)
