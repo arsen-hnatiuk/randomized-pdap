@@ -24,6 +24,8 @@ Omega = np.array([[0.0, observation_resolution // 2]])
 alpha = 1e-1
 true_sources = np.array([[3.125], [7], [np.sqrt(179)]])
 true_weights = np.array([-1, 0.7, 0.5])
+optimum = 0.219753862600123
+convergence_tolerance = 2e-13
 
 observations = np.arange(0, 1, 1 / observation_resolution)
 
@@ -190,12 +192,12 @@ def bring_to_same_length(arrays):
     for arr in arrays:
         if len(arr) < max_length:
             last_val = arr[-1]
-            arr = arr + [last_val] * (max_length - len(arr))
+            arr = list(arr) + [last_val] * (max_length - len(arr))
         new_arrays.append(arr)
-    return new_arrays
+    return np.array(new_arrays)
 
 
-def experiment():
+def experiment(n_runs=10):
     exp_rpdap = RPDAP(
         alpha=alpha,
         Omega=Omega,
@@ -209,8 +211,9 @@ def experiment():
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=50,
-        sample_size=2000,
+        global_search_resolution=60,
+        sampling_probability=1 - 1e-6,
+        sample_size=200,
     )
     exp_rnlgcg = RNLGCG(
         target=target,
@@ -228,8 +231,9 @@ def experiment():
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=50,
-        sample_size=2000,
+        global_search_resolution=60,
+        sample_size=200,
+        sampling_probability=1 - 1e-16,
         R=0.1,
     )
     exp_rpdap.newton_tolerance = (
@@ -244,42 +248,66 @@ def experiment():
     # PDAP
     logging.info(f"Computing PDAP solution")
     u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
-        tol=1e-12, sampling="deterministic", mode="exact", log_results=False
+        tol=convergence_tolerance,
+        sampling="deterministic",
+        mode="exact",
+        log_results=False,
+        optimum=optimum,
+        max_time=10,
     )
+    logging.info("=" * 75)
 
     # LPDAP
     logging.info(f"Computing LPDAP solution")
     u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
         exp_rpdap.solve(
-            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+            tol=convergence_tolerance,
+            sampling="deterministic",
+            mode="lazy",
+            log_results=False,
+            optimum=optimum,
+            max_time=10,
         )
     )
+    logging.info("=" * 75)
 
     # NLGCG
     logging.info(f"Computing NLGCG solution")
     u_nlgcg, times_nlgcg, supports_nlgcg, objective_values_nlgcg, _, _ = (
         exp_rnlgcg.solve(
-            tol=1e-12, sampling="deterministic", mode="lazy", log_results=False
+            tol=convergence_tolerance,
+            sampling="deterministic",
+            mode="lazy",
+            log_results=False,
+            optimum=optimum,
+            max_time=10,
         )
     )
+    logging.info("=" * 75)
 
     # RPDAP
     rpdap_supports = []
     rpdap_objectives = []
     all_times_rpdap = []
-    for i in range(10):
-        logging.info(f"Computing RPDAP solution {i+1}/10")
+    for i in range(n_runs):
+        logging.info(f"Computing RPDAP solution {i+1}/{n_runs}")
         u_rpdap, times_rpdap, supports_rpdap, objective_values_rpdap, _, _ = (
             exp_rpdap.solve(
-                tol=1e-12, sampling="stochastic", mode="exact", log_results=False
+                tol=convergence_tolerance,
+                sampling="stochastic",
+                mode="exact",
+                log_results=False,
+                optimum=optimum,
+                max_time=10,
             )
         )
+        logging.info("=" * 75)
         rpdap_objectives.append(objective_values_rpdap)
         rpdap_supports.append(supports_rpdap)
         all_times_rpdap.append(times_rpdap)
     rpdap_supports_mean = np.mean(bring_to_same_length(rpdap_supports), axis=0)
     rpdap_supports_ste = np.std(bring_to_same_length(rpdap_supports), axis=0) / np.sqrt(
-        10
+        n_runs
     )
 
     # RLPDAP
@@ -287,105 +315,102 @@ def experiment():
     rlpdap_supports = []
     rlpdap_objectives = []
     all_times_rlpdap = []
-    for i in range(10):
-        logging.info(f"Computing RLPDAP solution {i+1}/10")
+    for i in range(n_runs):
+        logging.info(f"Computing RLPDAP solution {i+1}/{n_runs}")
         u_rlpdap, times_rlpdap, supports_rlpdap, objective_values_rlpdap, _, _ = (
             exp_rpdap.solve(
-                tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
+                tol=convergence_tolerance,
+                sampling="stochastic",
+                mode="lazy",
+                log_results=False,
+                optimum=optimum,
+                max_time=10,
             )
         )
+        logging.info("=" * 75)
         rlpdap_objectives.append(objective_values_rlpdap)
         rlpdap_supports.append(supports_rlpdap)
         all_times_rlpdap.append(times_rlpdap)
     rlpdap_supports_mean = np.mean(bring_to_same_length(rlpdap_supports), axis=0)
     rlpdap_supports_ste = np.std(
         bring_to_same_length(rlpdap_supports), axis=0
-    ) / np.sqrt(10)
+    ) / np.sqrt(n_runs)
 
     # RNLGCG
-    exp_rnlgcg.sampling_probability = 1 - 1e-16
     rnlgcg_supports = []
     rnlgcg_objectives = []
     all_times_rnlgcg = []
-    for i in range(10):
-        logging.info(f"Computing RNLGCG solution {i+1}/10")
+    for i in range(n_runs):
+        logging.info(f"Computing RNLGCG solution {i+1}/{n_runs}")
         u_rnlgcg, times_rnlgcg, supports_rnlgcg, objective_values_rnlgcg, _, _ = (
             exp_rnlgcg.solve(
-                tol=1e-12, sampling="stochastic", mode="lazy", log_results=False
+                tol=convergence_tolerance,
+                sampling="stochastic",
+                mode="lazy",
+                log_results=False,
+                optimum=optimum,
+                max_time=10,
             )
         )
+        logging.info("=" * 75)
         rnlgcg_objectives.append(objective_values_rnlgcg)
         rnlgcg_supports.append(supports_rnlgcg)
         all_times_rnlgcg.append(times_rnlgcg)
     rnlgcg_supports_mean = np.mean(bring_to_same_length(rnlgcg_supports), axis=0)
     rnlgcg_supports_ste = np.std(
         bring_to_same_length(rnlgcg_supports), axis=0
-    ) / np.sqrt(10)
-
-    optimum = (
-        min(
-            [
-                objective_values_pdap[-1],
-                objective_values_lpdap[-1],
-                objective_values_nlgcg[-1],
-                min([obj[-1] for obj in rpdap_objectives]),
-                min([obj[-1] for obj in rlpdap_objectives]),
-                min([obj[-1] for obj in rnlgcg_objectives]),
-            ]
-        )
-        - 1e-13
-    )
+    ) / np.sqrt(n_runs)
 
     residuals_pdap = adapt_time(
         times_pdap,
         [obj - optimum for obj in objective_values_pdap],
-        frame=5,
+        frame=10,
         resolution=resolution,
     )
     residuals_lpdap = adapt_time(
         times_lpdap,
         [obj - optimum for obj in objective_values_lpdap],
-        frame=5,
+        frame=10,
         resolution=resolution,
     )
     residuals_nlgcg = adapt_time(
         times_nlgcg,
         [obj - optimum for obj in objective_values_nlgcg],
-        frame=5,
+        frame=10,
         resolution=resolution,
     )
     rpdap_residuals = []
     for times, obj in zip(all_times_rpdap, rpdap_objectives):
         rpdap_residuals.append(
-            adapt_time(times, obj - optimum, frame=5, resolution=resolution)
+            adapt_time(times, obj - optimum, frame=10, resolution=resolution)
         )
     rpdap_residuals_mean = np.mean(bring_to_same_length(rpdap_residuals), axis=0)
     rpdap_residuals_ste = np.std(
         bring_to_same_length(rpdap_residuals), axis=0
     ) / np.sqrt(
-        10
+        n_runs
     )  # standard error
     rlpdap_residuals = []
     for times, obj in zip(all_times_rlpdap, rlpdap_objectives):
         rlpdap_residuals.append(
-            adapt_time(times, obj - optimum, frame=5, resolution=resolution)
+            adapt_time(times, obj - optimum, frame=10, resolution=resolution)
         )
     rlpdap_residuals_mean = np.mean(bring_to_same_length(rlpdap_residuals), axis=0)
     rlpdap_residuals_ste = np.std(
         bring_to_same_length(rlpdap_residuals), axis=0
     ) / np.sqrt(
-        10
+        n_runs
     )  # standard error
     rnlgcg_residuals = []
     for times, obj in zip(all_times_rnlgcg, rnlgcg_objectives):
         rnlgcg_residuals.append(
-            adapt_time(times, obj - optimum, frame=5, resolution=resolution)
+            adapt_time(times, obj - optimum, frame=10, resolution=resolution)
         )
     rnlgcg_residuals_mean = np.mean(bring_to_same_length(rnlgcg_residuals), axis=0)
     rnlgcg_residuals_ste = np.std(
         bring_to_same_length(rnlgcg_residuals), axis=0
     ) / np.sqrt(
-        10
+        n_runs
     )  # standard error
 
     logging.getLogger().setLevel(logging.WARNING)  # Supress logging
@@ -425,11 +450,10 @@ def experiment():
         np.hstack(
             (
                 np.maximum(
-                    np.array(rpdap_residuals_mean) - np.array(rpdap_residuals_ste),
+                    rpdap_residuals_mean - rpdap_residuals_ste,
                     1e-13,
                 ),
-                np.array(rpdap_residuals_mean)[::-1]
-                + np.array(rpdap_residuals_ste)[::-1],
+                rpdap_residuals_mean[::-1] + rpdap_residuals_ste[::-1],
             )
         ),
         "red",
@@ -445,11 +469,10 @@ def experiment():
         np.hstack(
             (
                 np.maximum(
-                    np.array(rlpdap_residuals_mean) - np.array(rlpdap_residuals_ste),
+                    rlpdap_residuals_mean - rlpdap_residuals_ste,
                     1e-13,
                 ),
-                np.array(rlpdap_residuals_mean)[::-1]
-                + np.array(rlpdap_residuals_ste)[::-1],
+                rlpdap_residuals_mean[::-1] + rlpdap_residuals_ste[::-1],
             )
         ),
         "green",
@@ -465,11 +488,10 @@ def experiment():
         np.hstack(
             (
                 np.maximum(
-                    np.array(rnlgcg_residuals_mean) - np.array(rnlgcg_residuals_ste),
+                    rnlgcg_residuals_mean - rnlgcg_residuals_ste,
                     1e-13,
                 ),
-                np.array(rnlgcg_residuals_mean)[::-1]
-                + np.array(rnlgcg_residuals_ste)[::-1],
+                rnlgcg_residuals_mean[::-1] + rnlgcg_residuals_ste[::-1],
             )
         ),
         "blue",
@@ -478,7 +500,7 @@ def experiment():
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 100)
-    plt.xlim(0, 3)
+    plt.xlim(0, 7.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()
@@ -511,9 +533,8 @@ def experiment():
         ),
         np.hstack(
             (
-                np.array(rpdap_supports_mean) - np.array(rpdap_supports_ste),
-                np.array(rpdap_supports_mean)[::-1]
-                + np.array(rpdap_supports_ste)[::-1],
+                rpdap_supports_mean - rpdap_supports_ste,
+                rpdap_supports_mean[::-1] + rpdap_supports_ste[::-1],
             )
         ),
         "red",
@@ -528,9 +549,8 @@ def experiment():
         ),
         np.hstack(
             (
-                np.array(rlpdap_supports_mean) - np.array(rlpdap_supports_ste),
-                np.array(rlpdap_supports_mean)[::-1]
-                + np.array(rlpdap_supports_ste)[::-1],
+                rlpdap_supports_mean - rlpdap_supports_ste,
+                rlpdap_supports_mean[::-1] + rlpdap_supports_ste[::-1],
             )
         ),
         "green",
@@ -545,9 +565,8 @@ def experiment():
         ),
         np.hstack(
             (
-                np.array(rnlgcg_supports_mean) - np.array(rnlgcg_supports_ste),
-                np.array(rnlgcg_supports_mean)[::-1]
-                + np.array(rnlgcg_supports_ste)[::-1],
+                rnlgcg_supports_mean - rnlgcg_supports_ste,
+                rnlgcg_supports_mean[::-1] + rnlgcg_supports_ste[::-1],
             )
         ),
         "blue",

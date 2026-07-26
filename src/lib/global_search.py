@@ -35,7 +35,7 @@ class GlobalSearch:
         self.Omega = Omega
         self.M = M
         self.global_search_resolution = global_search_resolution
-        self.batching_constant = 3e8
+        self.batching_constant = 1e8
         self.max_found_points = 1
         self.len_target = len_target
         self.alpha = alpha
@@ -385,7 +385,7 @@ class GlobalSearch:
         if self.log_results:
             logging.info(f"Newton start points: {len(grid_vals)}")
         success = False
-        batching_factor = (
+        batching_factor = self.Omega.shape[0] * (
             self.len_target * self.Omega.shape[0] * (self.Omega.shape[0] + 1)
             + 2 * self.Omega.shape[0]
             + 1
@@ -443,6 +443,45 @@ class GlobalSearch:
                     p_vals_minus > batch_vals
                 )
                 keep_optimizing_index = plus_bigges_index | minus_bigges_index
+
+                # # Perform gradient ascent on those points that did not ascend
+                # gradient_indices = np.logical_not(keep_optimizing_index)
+                # if np.any(gradient_indices):
+                #     gradient_new_points_plus, gradient_new_points_minus = (
+                #         self.grad_steps(
+                #             batch_points[gradient_indices],
+                #             gradients[gradient_indices],
+                #             p_norm,
+                #         )
+                #     )
+                #     projected_gradient_new_points_plus = self.project_into_domain(
+                #         gradient_new_points_plus
+                #     ).copy()
+                #     projected_new_points_plus[gradient_indices] = (
+                #         projected_gradient_new_points_plus
+                #     )
+                #     projected_gradient_new_points_minus = self.project_into_domain(
+                #         gradient_new_points_minus
+                #     ).copy()
+                #     projected_new_points_minus[gradient_indices] = (
+                #         projected_gradient_new_points_minus
+                #     )
+                #     gradient_p_vals_plus = p_norm(projected_gradient_new_points_plus)
+                #     p_vals_plus[gradient_indices] = gradient_p_vals_plus
+                #     gradient_p_vals_minus = p_norm(projected_gradient_new_points_minus)
+                #     p_vals_minus[gradient_indices] = gradient_p_vals_minus
+                #     gradient_plus_bigges_index = (
+                #         gradient_p_vals_plus > gradient_p_vals_minus
+                #     ) & (gradient_p_vals_plus > batch_vals[gradient_indices])
+                #     plus_bigges_index[gradient_indices] = gradient_plus_bigges_index
+                #     gradient_minus_bigges_index = (
+                #         gradient_p_vals_minus > gradient_p_vals_plus
+                #     ) & (gradient_p_vals_minus > batch_vals[gradient_indices])
+                #     minus_bigges_index[gradient_indices] = gradient_minus_bigges_index
+                #     keep_optimizing_index[gradient_indices] = (
+                #         gradient_plus_bigges_index | gradient_minus_bigges_index
+                #     )
+
                 p_vals = np.maximum(np.maximum(p_vals_plus, p_vals_minus), batch_vals)
                 projected_new_points = batch_points.copy()
                 projected_new_points[plus_bigges_index] = projected_new_points_plus[

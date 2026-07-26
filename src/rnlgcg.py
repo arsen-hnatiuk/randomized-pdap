@@ -22,6 +22,7 @@ class RNLGCG:
         p: Callable,  # Dual variable
         grad_p: Callable,
         hess_p: Callable,
+        true_sources: np.ndarray,
         grad_j_N: Callable,
         alpha: float,
         Omega: np.ndarray,
@@ -58,6 +59,7 @@ class RNLGCG:
         self.alpha = alpha
         self.g = g
         self.f = f
+        self.true_sources = true_sources
         self.test_F = test_F
         self.grad_f = grad_f
         self.hess_f = hess_f
@@ -78,7 +80,7 @@ class RNLGCG:
         self.objective_offset = objective_offset
         self.global_search_resolution = global_search_resolution
         self.grad_j_N = grad_j_N
-        self.machine_precision = 1e-12
+        self.machine_precision = 2e-13
         self.ssn_steps = ssn_steps
         self.newton_tolerance = newton_tolerance
         self.Omega_type = Omega_type
@@ -161,25 +163,13 @@ class RNLGCG:
             log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
-        # del ssn
+        del ssn
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
         )
         candidates = [u_plus, u]
         values = [self.j(u_) for u_ in candidates]
-
-        if values[0] > values[1]:
-            logging.warning(u_0)
-            logging.warning(ssn.Psi(u_0))
-
-        # logging.info(ssn.j(ssn_solution))
-        # logging.info(self.j(u_plus))
-        # logging.info(self.M)
-        if ssn.Psi(ssn_solution) < 0:
-            logging.warning("&" * 100)
-            logging.warning(ssn.Psi(ssn_solution))
-
         best_value = np.argmin(values)
         u_plus = candidates[best_value].copy()
         return u_plus
@@ -339,6 +329,14 @@ class RNLGCG:
                 break
         return positions_new, coefficients_new
 
+    def sample_ball(self, size: int, radius: float) -> np.ndarray:
+        # Sample uniformly from a ball of given radius in the domain dimension
+        dim = self.Omega.shape[0]
+        x = np.random.normal(size=(size, dim))
+        x /= np.linalg.norm(x, axis=1)[:, np.newaxis]
+        u = np.random.random(size=(size, 1)) ** (1 / dim)
+        return radius * (x * u)
+
     def solve(
         self,
         tol: float,
@@ -350,7 +348,7 @@ class RNLGCG:
         temperature: float = 1.0,
         log_results: bool = True,
     ) -> tuple:
-        self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
+        # self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
         if mode == "lazy":
             epsilon = max(1, 0.25 * self.j(u_0))
         else:
@@ -361,15 +359,11 @@ class RNLGCG:
         merging_time = 0
         newton_time = 0
         coef_time = 0
-        times = [time.perf_counter() - initial_time]
-        supports = [0]
-        objective_values = [self.j(u_0)]
+        times = []
+        supports = []
+        objective_values = []
         u_plus = u_0.copy()
-        phi_val = tol + 1
-        if mode == "lazy":
-            criterion = epsilon
-        else:
-            criterion = phi_val
+        criterion = np.inf
         loss_values = []
         us = []
         while criterion > tol and (time.perf_counter() - initial_time) < max_time:
@@ -517,6 +511,7 @@ class RNLGCG:
                     # logging.info(f"hess e error: {hess_e_errors}")
 
                     try:
+                        # Compute the eigenvalues of the parameterized Hesse
                         if self.Omega_type == "sphere":
                             tangential_base_matrix = self.full_tangential_base(
                                 positions
@@ -532,8 +527,25 @@ class RNLGCG:
                         logging.info(
                             f"Eigenvalues of Hess f_N. min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
                         )
+                        grad = self.grad_j_N(coefficients, positions)
+                        logging.info(
+                            f"Norm of gradient of J_N: {np.linalg.norm(grad):.3E}"
+                        )
                     except np.linalg.LinAlgError:
                         pass
+
+                    # hess_p_u_vals = self.hess_p(u_lm)(u_lm.support)
+                    # grad_p_u_vals = self.grad_p(u_lm)(u_lm.support)
+                    # far_points = 0
+                    # for i, x in enumerate(u_lm.support):
+                    #     e_vals = np.linalg.eigvals(hess_p_u_vals[i])
+                    #     logging.info(x)
+                    #     logging.info(np.linalg.norm(grad_p_u_vals[i]))
+                    #     logging.info(
+                    #         f"min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
+                    #     )
+                    #     logging.info("-" * 50)
+
                 newton_iters = 0
                 newton_type = "Newton"
                 t = time.perf_counter()
@@ -585,10 +597,67 @@ class RNLGCG:
                 iterate_values = [self.j(iterate) for iterate in all_iterates]
                 choice_index = np.nanargmin(iterate_values)
                 u = all_iterates[choice_index].copy()
+
+                # # Check ascent: indicator that something is wrong
+                # if self.j(u) > objective_values[-1] + 1e-12:
+                #     logging.warning("Objective increase")
+                # if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
+                #     u.coefficients, ord=1
+                # ) > self.M:
+                #     logging.warning(
+                #         f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
+                #     )
             else:
                 u = u_plus.copy()
                 choice_index = "N/A"
 
+            # Update metrics
+            times.append(time.perf_counter() - initial_time)
+            supports.append(len(u.support))
+            objective_values.append(self.j(u))
+            if self.f:
+                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
+            else:
+                loss_values.append(None)
+            us.append(u)
+
+            # sample = self.sample_ball(1000, 0.1)
+            # if len(u.coefficients):
+            #     cought = np.zeros(10)
+            #     for x in self.true_sources:
+            #         distances = np.linalg.norm(x - u.support, axis=1)
+            #         local_cought = False
+            #         for i in range(10):
+            #             if any(distances < 0.01 * (i + 1)):
+            #                 cought[i:] += 1
+            #                 local_cought = True
+            #                 break
+            #         # if not local_cought and k > 0.9 * len(self.true_sources):
+            #         #     local_sample = x + sample
+            #         #     local_p_vals = self.p(u)(local_sample)
+            #         #     max_ind = np.argmax(local_p_vals)
+            #         #     local_grads = np.linalg.norm(
+            #         #         self.grad_p(u)(local_sample[max_ind])
+            #         #     )
+            #         #     logging.info("-" * 100)
+            #         #     logging.info(f"max p: {local_p_vals[max_ind]}")
+            #         #     logging.info(f"max grad norm: {local_grads}")
+            #     logging.info(f"Number of true sources at distance 0.01*i: {cought}")
+
+            if abs(objective_values[-1] - optimum) < 1e-10:
+                break
+
+            # far_points = 0
+            # for i, x in enumerate(u.support):
+            #     if (
+            #         np.min(np.linalg.norm(x - self.true_sources, axis=1).flatten())
+            #         > 0.2
+            #     ):
+            #         far_points += 1
+            # logging.info(f"far points: {far_points}")
+            # cought = np.zeros(10)
+
+            # GCG step
             p_u = self.p(u)
             q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
             t = time.perf_counter()
@@ -605,35 +674,10 @@ class RNLGCG:
             )
             search_time += time.perf_counter() - t
 
-            if self.j(u) > objective_values[-1] + 1e-12:
-                logging.warning("Objective increase")
-                break
-            if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
-                u.coefficients, ord=1
-            ) > self.M:
-                logging.warning(
-                    f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
-                )
-
             if mode == "lazy":
                 criterion = epsilon
             else:
                 criterion = phi_val
-
-            # Update metrics
-            times.append(time.perf_counter() - initial_time)
-            supports.append(len(u.support))
-            objective_values.append(self.j(u))
-            if self.f:
-                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
-            else:
-                loss_values.append(None)
-            us.append(u)
-
-            if abs(objective_values[-1] - optimum) < 1e-10:
-                if log_results:
-                    logging.info("Optimum reached")
-                break
 
             # logging.info(objective_values[-1] - self.g(u.coefficients))
             if log_results:
@@ -645,9 +689,6 @@ class RNLGCG:
                     logging.info(
                         f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
                     )
-                logging.info(
-                    "============================================================================================="
-                )
             k += 1
         if self.test_F:
             logging.info(
@@ -655,13 +696,17 @@ class RNLGCG:
             )
         else:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E}"
             )
+        if log_results:
             logging.info(
                 f"search time: {search_time:.3E}, coef time: {coef_time:.3E}, merging time: {merging_time:.3E}, newton time: {newton_time:.3E}"
             )
-        logging.info("=" * 100)
-        if log_results:
-            logging.info("=" * 100)
-            logging.info("=" * 100)
-        return u, times, supports, objective_values, loss_values, us
+        return (
+            u,
+            np.array(times),
+            np.array(supports),
+            np.array(objective_values),
+            np.array(loss_values),
+            us,
+        )

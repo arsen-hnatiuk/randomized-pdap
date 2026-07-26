@@ -24,6 +24,7 @@ class RPDAP:
         p: Callable,
         grad_p: Callable,
         hess_p: Callable,
+        true_sources: np.ndarray,
         global_search_resolution: int,
         objective_offset: float = 0,
         newton_tolerance: float = 5e-2,
@@ -53,6 +54,7 @@ class RPDAP:
         self.f = f
         self.test_F = test_F
         self.grad_f = grad_f
+        true_sources = true_sources
         self.hess_f = hess_f
         self.g = g
         self.p = p
@@ -61,7 +63,7 @@ class RPDAP:
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.M = M  # Bound on the norm of iterates
-        self.machine_precision = 1e-12
+        self.machine_precision = 2e-13
         self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
@@ -76,6 +78,7 @@ class RPDAP:
         self.sample_size = sample_size
         self.sampling_probability = sampling_probability
         self.search_method = search_method
+        # self.consecutive_exits = 0
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -150,25 +153,13 @@ class RPDAP:
             log_results=log_results,
         )
         ssn_solution = ssn.solve(tol=self.machine_precision, u_0=u_0)
-        # del ssn
+        del ssn
         u_plus = Measure(
             support=u.support[ssn_solution != 0].copy(),
             coefficients=ssn_solution[ssn_solution != 0].copy(),
         )
         candidates = [u_plus, u]
         values = [self.j(u_) for u_ in candidates]
-
-        if values[0] > values[1]:
-            logging.warning(u_0)
-            logging.warning(ssn.Psi(u_0))
-
-        # logging.info(ssn.j(ssn_solution))
-        # logging.info(self.j(u_plus))
-        # logging.info(self.M)
-        if ssn.Psi(ssn_solution) < 0:
-            logging.warning("&" * 100)
-            logging.warning(ssn.Psi(ssn_solution))
-
         best_value = np.argmin(values)
         u_plus = candidates[best_value].copy()
         return u_plus
@@ -232,21 +223,15 @@ class RPDAP:
         log_results: bool = True,
     ) -> dict:
         u = u_0 * 1
-        self.M = float(
-            max(min(self.M, self.j(u) / self.alpha), 1)
-        )  # Bound on the norm of iterates
+        # self.M = float(
+        #     max(min(self.M, self.j(u) / self.alpha), 1)
+        # )  # Bound on the norm of iterates
         if mode == "lazy":
             epsilon = max(1, 0.25 * self.j(u))
         else:
             epsilon = 1e100
-        phi_val = np.inf
-        if mode == "lazy":
-            criterion = epsilon
-        else:
-            criterion = phi_val
+        criterion = np.inf
         u_plus = u * 1
-        p_u = self.p(u)
-        q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
         k = 0
         initial_time = time.perf_counter()
         search_time = 0
@@ -256,27 +241,60 @@ class RPDAP:
         objective_values = []
         loss_values = []
         us = []
+        # exits = 0
         while criterion > tol and (time.perf_counter() - initial_time) < max_time:
+            # if criterion < tol and mode == "lazy":
+            #     break
+            # elif criterion < tol and exits > self.consecutive_exits:
+            #     break
+            # elif criterion < tol:
+            #     exits += 1
+            # else:
+            #     exits = 0
+
             if len(u_plus.coefficients):
                 t = time.perf_counter()
                 u = self.finite_dimensional_step(u_plus, log_results)
                 coef_time += time.perf_counter() - t
-                p_u = self.p(u)
-                q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
                 self.M = float(self.j(u) / self.alpha)
 
-                if self.j(u) > objective_values[-1] + 1e-12:
-                    logging.warning(
-                        f"previous: {objective_values[-1]}, new: {self.j(u)}, gcg: {self.j(u_plus)}"
-                    )
-                    break
-                if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
-                    u.coefficients, ord=1
-                ) > self.M:
-                    logging.warning(
-                        f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
-                    )
+                # # Check ascent: indicator that something is wrong
+                # if self.j(u) > objective_values[-1] + 1e-12:
+                #     logging.warning(
+                #         f"previous: {objective_values[-1]}, new: {self.j(u)}, gcg: {self.j(u_plus)}"
+                #     )
+                # if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
+                #     u.coefficients, ord=1
+                # ) > self.M:
+                #     logging.warning(
+                #         f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
+                #     )
 
+            # Update metrics
+            times.append(time.perf_counter() - initial_time)
+            supports.append(len(u.coefficients))
+            objective_values.append(self.j(u))
+            if self.f:
+                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
+            else:
+                loss_values.append(None)
+            us.append(u)
+
+            # cought = np.zeros(10)
+            # for x in self.true_sources:
+            #     distances = np.linalg.norm(x - u.support, axis=1)
+            #     for i in range(10):
+            #         if any(distances < 0.01 * (i + 1)):
+            #             cought[i:] += 1
+            #             break
+            # logging.info(f"Number of true sources at distance 0.01*i: {cought}")
+
+            if abs(objective_values[-1] - optimum) < 1e-10:
+                break
+
+            # GCG step
+            p_u = self.p(u)
+            q_u = self.g(u.coefficients) - u.duality_pairing(p_u)
             t = time.perf_counter()
             u_plus, success, epsilon, phi_val = self.gcg_step(
                 u=u,
@@ -296,20 +314,6 @@ class RPDAP:
             else:
                 criterion = phi_val
 
-            # Update metrics
-            times.append(time.perf_counter() - initial_time)
-            supports.append(len(u.coefficients))
-            objective_values.append(self.j(u))
-            if self.f:
-                loss_values.append(2 * self.f(u.duality_pairing(self.kernel)))
-            else:
-                loss_values.append(None)
-            us.append(u)
-
-            if abs(objective_values[-1] - optimum) < 1e-10:
-                logging.info(times[-1])
-                break
-
             if log_results:
                 if self.test_F:
                     logging.info(
@@ -319,9 +323,6 @@ class RPDAP:
                     logging.info(
                         f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"
                     )
-                logging.info(
-                    "======================================================================"
-                )
             k += 1
         if self.test_F:
             logging.info(
@@ -329,11 +330,15 @@ class RPDAP:
             )
         else:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E}"
             )
-            logging.info(f"search time: {search_time:.3E}, coef time: {coef_time:.3E}")
-        logging.info("=" * 100)
         if log_results:
-            logging.info("=" * 100)
-            logging.info("=" * 100)
-        return u, times, supports, objective_values, loss_values, us
+            logging.info(f"search time: {search_time:.3E}, coef time: {coef_time:.3E}")
+        return (
+            u,
+            np.array(times),
+            np.array(supports),
+            np.array(objective_values),
+            np.array(loss_values),
+            us,
+        )
