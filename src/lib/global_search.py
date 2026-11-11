@@ -54,6 +54,8 @@ class GlobalSearch:
             self.get_grid = self.deterministic_grid
         elif mode == "stochastic":
             self.get_grid = self.stochastic_grid
+        elif mode == "single":
+            self.get_grid = self.single_sampling
 
     def project_into_domain(
         self, x: np.ndarray, variance_dimension: int = -1
@@ -340,6 +342,26 @@ class GlobalSearch:
         grid, grid_vals, lipschitzs = self.separate_points(
             grid, grid_vals, mesh, best_val, lipschitzs
         )
+        return success, grid, grid_vals, best_point, best_val
+
+    def single_sampling(
+        self,
+        u: Measure,
+        p_norm: Callable,
+        grad_p_u: Callable,
+        q_u: float,
+        epsilon: float,
+        temperature: float = 1.0,
+    ) -> tuple:
+        grid = self.sample_domain(1, u)
+        if len(u.coefficients):
+            grid = np.vstack([grid, u.support])
+        grid_vals = p_norm(grid)
+        best_index = np.argmax(grid_vals)
+        best_point = grid[best_index].copy()
+        best_val = grid_vals[best_index]
+        phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        success = phi_val >= epsilon
         return success, grid, grid_vals, best_point, best_val
 
     def grad_steps(

@@ -173,8 +173,8 @@ def adapt_time(times, residuals, frame=100, resolution=1):
         added = False
         for i, (res, tim) in enumerate(zip(residuals[last_pos:], times[last_pos:])):
             if tim < maximum_time and tim >= minimim_time:
-                to_return.append(res)
-                last_res = res
+                to_return.append(min(res, last_res))
+                last_res = min(res, last_res)
                 last_pos += i + 1
                 added = True
                 break
@@ -211,7 +211,7 @@ def experiment(n_runs=10):
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=60,
+        global_search_resolution=66,
         sampling_probability=1 - 1e-6,
         sample_size=200,
     )
@@ -361,6 +361,31 @@ def experiment(n_runs=10):
         bring_to_same_length(rnlgcg_supports), axis=0
     ) / np.sqrt(n_runs)
 
+    # Single point sampling PDAP
+    single_supports = []
+    single_objectives = []
+    all_times_single = []
+    for i in range(n_runs):
+        logging.info(f"Computing single sampling solution {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rpdap.solve(
+                tol=-1,
+                sampling="single",
+                mode="exact",
+                log_results=False,
+                optimum=optimum,
+                max_time=60,
+            )
+        )
+        logging.info("=" * 75)
+        single_objectives.append(objective_values_single)
+        single_supports.append(supports_single)
+        all_times_single.append(times_single)
+    single_supports_mean = np.mean(bring_to_same_length(single_supports), axis=0)
+    single_supports_ste = np.std(
+        bring_to_same_length(single_supports), axis=0
+    ) / np.sqrt(n_runs)
+
     residuals_pdap = adapt_time(
         times_pdap,
         [obj - optimum for obj in objective_values_pdap],
@@ -412,18 +437,38 @@ def experiment(n_runs=10):
     ) / np.sqrt(
         n_runs
     )  # standard error
+    single_residuals = []
+    for times, obj in zip(all_times_single, single_objectives):
+        single_residuals.append(
+            adapt_time(times, obj - optimum, frame=60, resolution=resolution)
+        )
+    single_residuals_mean = np.mean(bring_to_same_length(single_residuals), axis=0)
+    single_residuals_ste = np.std(
+        bring_to_same_length(single_residuals), axis=0
+    ) / np.sqrt(
+        n_runs
+    )  # standard error
 
     logging.getLogger().setLevel(logging.WARNING)  # Supress logging
 
     # Plot residuals
     fig, ax = plt.subplots(figsize=(5, 5))
-    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
-    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
-    colors = ["red", "red", "green", "green", "blue", "blue"]
+    names = [
+        "PDAP",
+        "RPDAP",
+        "Single sample PDAP",
+        "LPDAP",
+        "RLPDAP",
+        "NLGCG",
+        "RNLGCG",
+    ]
+    styles = ["-", ":", (0, (3, 1, 1, 1)), "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "orange", "green", "green", "blue", "blue"]
     for array, name, style, color in zip(
         [
             residuals_pdap,
             rpdap_residuals_mean,
+            single_residuals_mean,
             residuals_lpdap,
             rlpdap_residuals_mean,
             residuals_nlgcg,
@@ -457,6 +502,25 @@ def experiment(n_runs=10):
             )
         ),
         "red",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(single_residuals_mean)) * resolution,
+                np.arange(len(single_residuals_mean))[::-1] * resolution,
+            )
+        ),
+        np.hstack(
+            (
+                np.maximum(
+                    single_residuals_mean - single_residuals_ste,
+                    1e-13,
+                ),
+                single_residuals_mean[::-1] + single_residuals_ste[::-1],
+            )
+        ),
+        "orange",
         alpha=0.3,
     )
     ax.fill(
@@ -500,20 +564,29 @@ def experiment(n_runs=10):
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 100)
-    plt.xlim(0, 7.5)
+    # plt.xlim(0, 7.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()
 
     # Plot supports
     fig, ax = plt.subplots(figsize=(5, 5))
-    names = ["PDAP", "RPDAP", "LPDAP", "RLPDAP", "NLGCG", "RNLGCG"]
-    styles = ["-", ":", "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
-    colors = ["red", "red", "green", "green", "blue", "blue"]
+    names = [
+        "PDAP",
+        "RPDAP",
+        "Single sample PDAP",
+        "LPDAP",
+        "RLPDAP",
+        "NLGCG",
+        "RNLGCG",
+    ]
+    styles = ["-", ":", (0, (3, 1, 1, 1)), "--", (0, (5, 10)), "-.", (0, (3, 5, 1, 5))]
+    colors = ["red", "red", "orange", "green", "green", "blue", "blue"]
     for array, name, style, color in zip(
         [
             supports_pdap,
             rpdap_supports_mean,
+            single_supports_mean,
             supports_lpdap,
             rlpdap_supports_mean,
             supports_nlgcg,
@@ -538,6 +611,22 @@ def experiment(n_runs=10):
             )
         ),
         "red",
+        alpha=0.3,
+    )
+    ax.fill(
+        np.hstack(
+            (
+                np.arange(len(single_supports_mean)),
+                np.arange(len(single_supports_mean))[::-1],
+            )
+        ),
+        np.hstack(
+            (
+                single_supports_mean - single_supports_ste,
+                single_supports_mean[::-1] + single_supports_ste[::-1],
+            )
+        ),
+        "orange",
         alpha=0.3,
     )
     ax.fill(

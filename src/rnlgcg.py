@@ -22,7 +22,6 @@ class RNLGCG:
         p: Callable,  # Dual variable
         grad_p: Callable,
         hess_p: Callable,
-        true_sources: np.ndarray,
         grad_j_N: Callable,
         alpha: float,
         Omega: np.ndarray,
@@ -59,7 +58,6 @@ class RNLGCG:
         self.alpha = alpha
         self.g = g
         self.f = f
-        self.true_sources = true_sources
         self.test_F = test_F
         self.grad_f = grad_f
         self.hess_f = hess_f

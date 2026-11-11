@@ -25,7 +25,6 @@ class SSN:
     ) -> None:
         self.K = K
         if all(self.K.shape):
-            self.machine_precision = 1e-12
             self.target = target
             self.alpha = alpha
             self.g = g

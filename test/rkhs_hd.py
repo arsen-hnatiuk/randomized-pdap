@@ -323,7 +323,7 @@ def experiment(n_runs=10):
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
         sample_size=200,
-        true_sources=true_sources,
+        # true_sources=true_sources,
     )
     exp_rnlgcg = RNLGCG(
         g=g,
@@ -346,7 +346,7 @@ def experiment(n_runs=10):
         problem="rkhs",
         R=R,
         sample_size=200,
-        true_sources=true_sources,
+        # true_sources=true_sources,
     )
 
     # PDAP

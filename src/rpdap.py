@@ -24,7 +24,6 @@ class RPDAP:
         p: Callable,
         grad_p: Callable,
         hess_p: Callable,
-        true_sources: np.ndarray,
         global_search_resolution: int,
         objective_offset: float = 0,
         newton_tolerance: float = 5e-2,
@@ -54,7 +53,6 @@ class RPDAP:
         self.f = f
         self.test_F = test_F
         self.grad_f = grad_f
-        true_sources = true_sources
         self.hess_f = hess_f
         self.g = g
         self.p = p
@@ -63,6 +61,7 @@ class RPDAP:
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.M = M  # Bound on the norm of iterates
+        self.Bredies_M = np.linalg.norm(self.target) ** 2 / (2 * self.alpha)
         self.machine_precision = 2e-13
         self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
@@ -194,20 +193,47 @@ class RPDAP:
             search_method=self.search_method,
             log_results=log_results,
         )
+        if mode == "lazy":
+            global_search_epsilon = epsilon
+        else:
+            global_search_epsilon = 1e100
         best_val, found_points, success = global_search.solve(
-            u, epsilon, q_u, p_u, temperature
+            u, global_search_epsilon, q_u, p_u, temperature
         )
         del global_search
-        if mode == "lazy" and not success:
-            epsilon /= 2
         phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        if phi_val < epsilon:
+            epsilon /= 2
         if phi_val > q_u:
             v = Measure(
                 support=found_points, coefficients=self.M * np.sign(p_u(found_points))
             )
+            # v = Measure(
+            #     support=[found_points[0]],
+            #     coefficients=[self.Bredies_M * np.abs(best_val) / self.alpha],
+            # )
         else:
             v = Measure()
         eta = 4 / (k + 5)
+        # def bredied_varphi(x):
+        #     if x <= self.Bredies_M:
+        #         return self.alpha * x
+        #     else:
+        #         return 0.5 * self.alpha * (x**2 + self.Bredies_M**2) / self.Bredies_M
+
+        # eta = min(
+        #     1,
+        #     (
+        #         self.alpha * np.linalg.norm(u.coefficients, ord=1)
+        #         - bredied_varphi(np.linalg.norm(v.coefficients, ord=1))
+        #         - u.duality_pairing(p_u)
+        #         + v.duality_pairing(p_u)
+        #     )
+        #     / np.linalg.norm(
+        #         u.duality_pairing(self.kernel) - v.duality_pairing(self.kernel)
+        #     )
+        #     ** 2,
+        # )
         u_plus = u * (1 - eta) + v * eta
         return u_plus, success, epsilon, phi_val
 
@@ -226,11 +252,7 @@ class RPDAP:
         # self.M = float(
         #     max(min(self.M, self.j(u) / self.alpha), 1)
         # )  # Bound on the norm of iterates
-        if mode == "lazy":
-            epsilon = max(1, 0.25 * self.j(u))
-        else:
-            epsilon = 1e100
-        criterion = np.inf
+        epsilon = max(1, 0.25 * self.j(u))
         u_plus = u * 1
         k = 0
         initial_time = time.perf_counter()
@@ -242,7 +264,7 @@ class RPDAP:
         loss_values = []
         us = []
         # exits = 0
-        while criterion > tol and (time.perf_counter() - initial_time) < max_time:
+        while epsilon > tol and (time.perf_counter() - initial_time) < max_time:
             # if criterion < tol and mode == "lazy":
             #     break
             # elif criterion < tol and exits > self.consecutive_exits:
@@ -254,7 +276,7 @@ class RPDAP:
 
             if len(u_plus.coefficients):
                 t = time.perf_counter()
-                u = self.finite_dimensional_step(u_plus, log_results)
+                u = self.finite_dimensional_step(u_plus, log_results)  # u_plus.copy()
                 coef_time += time.perf_counter() - t
                 self.M = float(self.j(u) / self.alpha)
 
@@ -308,11 +330,6 @@ class RPDAP:
                 log_results=log_results,
             )
             search_time += time.perf_counter() - t
-
-            if mode == "lazy":
-                criterion = epsilon
-            else:
-                criterion = phi_val
 
             if log_results:
                 if self.test_F:
