@@ -299,9 +299,9 @@ def experiment(n_runs=10):
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=10,
+        global_search_resolution=6,
         sampling_probability=1 - 1e-6,
-        sample_size=200,
+        sample_size=250,
         X=X,
         reproducing_kernel=reproducing_kernel,
         objective_offset=objective_offset,
@@ -320,9 +320,9 @@ def experiment(n_runs=10):
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=10,
+        global_search_resolution=6,
         sampling_probability=1 - 1e-16,
-        sample_size=200,
+        sample_size=250,
         X=X,
         reproducing_kernel=reproducing_kernel,
         objective_offset=objective_offset,
@@ -354,7 +354,6 @@ def experiment(n_runs=10):
 
     # LPDAP
     logging.info(f"Computing LPDAP solution")
-    exp_rpdap.global_search_resolution = 6
     u_lpdap, times_lpdap, supports_lpdap, objective_values_lpdap, _, _ = (
         exp_rpdap.solve(
             tol=convergence_tolerance,
@@ -408,10 +407,6 @@ def experiment(n_runs=10):
 
     # RLPDAP
     exp_rpdap.sampling_probability = 1 - 1e-16
-    exp_rpdap.newton_tolerance = (
-        Omega[0][1] - Omega[0][0]
-    ) / exp_rpdap.global_search_resolution
-    exp_rpdap.sample_size = 210
     rlpdap_supports = []
     rlpdap_objectives = []
     all_times_rlpdap = []
@@ -599,8 +594,8 @@ def experiment(n_runs=10):
     )
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
-    plt.ylim(1e-10, 1e-2)
-    plt.xlim(0, 0.5)
+    plt.ylim(1e-10, 2e-2)
+    # plt.xlim(0, 0.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()

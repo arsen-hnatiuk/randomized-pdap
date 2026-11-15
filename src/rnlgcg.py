@@ -241,8 +241,12 @@ class RNLGCG:
             search_method=self.search_method,
             log_results=log_results,
         )
+        if mode == "lazy":
+            global_search_epsilon = epsilon
+        else:
+            global_search_epsilon = 1e100
         best_val, found_points, success = global_search.solve(
-            u, epsilon, q_u, p_u, temperature
+            u, global_search_epsilon, q_u, p_u, temperature
         )
         del global_search
         if mode == "lazy" and not success:
@@ -347,10 +351,7 @@ class RNLGCG:
         log_results: bool = True,
     ) -> tuple:
         # self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
-        if mode == "lazy":
-            epsilon = max(1, 0.25 * self.j(u_0))
-        else:
-            epsilon = 1e100
+        epsilon = max(1, 0.25 * self.j(u_0))
         k = 0
         initial_time = time.perf_counter()
         search_time = 0
@@ -361,10 +362,9 @@ class RNLGCG:
         supports = []
         objective_values = []
         u_plus = u_0.copy()
-        criterion = np.inf
         loss_values = []
         us = []
-        while criterion > tol and (time.perf_counter() - initial_time) < max_time:
+        while epsilon > tol and (time.perf_counter() - initial_time) < max_time:
             if len(u_plus.coefficients):
                 t = time.perf_counter()
                 u_coef = self.finite_dimensional_step(
@@ -609,6 +609,12 @@ class RNLGCG:
                 u = u_plus.copy()
                 choice_index = "N/A"
 
+            # if len(u.coefficients) and choice_index != 1:
+            #     u = self.finite_dimensional_step(
+            #         u.copy(),
+            #         log_results,
+            #     )
+
             # Update metrics
             times.append(time.perf_counter() - initial_time)
             supports.append(len(u.support))
@@ -672,20 +678,15 @@ class RNLGCG:
             )
             search_time += time.perf_counter() - t
 
-            if mode == "lazy":
-                criterion = epsilon
-            else:
-                criterion = phi_val
-
             # logging.info(objective_values[-1] - self.g(u.coefficients))
             if log_results:
                 if self.test_F:
                     logging.info(
-                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, test_loss: {self.test_F(u):.3E} objective: {self.j(u):.14E}"
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, phi: {phi_val:.3E}, test_loss: {self.test_F(u):.3E} objective: {self.j(u):.14E}"
                     )
                 else:
                     logging.info(
-                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, criterion: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, phi: {phi_val:.3E}, objective: {self.j(u):.14E}"
                     )
             k += 1
         if self.test_F:
