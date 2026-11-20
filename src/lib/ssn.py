@@ -120,19 +120,7 @@ class SSN:
             psi_val = self.Psi(prox_q)
             k += 1
 
-        # if self.log_results:
-        #     logging.info(
-        #         f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
-        #     )
         if self.j(prox_q) <= initial_j:
             return prox_q
         else:
             return u_0
-
-
-# if __name__ == "__main__":
-#     K = np.array([[-1, 2, 0], [3, 0, 0], [-1, -2, -1]])
-#     u = np.array([-1, -1, -1])
-#     y = np.array([1, 0, 4])
-#     sn = SSN(K, 1, y, 20)
-#     print(sn.solve(1e-12, u))

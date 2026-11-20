@@ -22,15 +22,15 @@ results_dir.mkdir(parents=True, exist_ok=True)
 
 objective_offset = 10
 X_size = 1000
-kernel_variance = 0.005  # 0.01
-reproducing_variance = 0.01  # 0.0075  # 0.0001
+kernel_variance = 0.005
+reproducing_variance = 0.01
 source_nbr = 20
 R = 0.1
 rng = np.random.default_rng(seed=43)
 omega_dim = 5
 Omega = np.array([[-1, 1]] * omega_dim)
-alpha = 3  # 1.5  # 3.5
-optimum = 7.04309022769685  #  8.70995371719554  # 6.97062025791239
+alpha = 3
+optimum = 7.04309022769685
 convergence_tolerance = 2e-13
 
 
@@ -323,7 +323,6 @@ def experiment(n_runs=10):
         k_tilde_sigma=k_tilde_sigma,
         problem="rkhs",
         sample_size=200,
-        # true_sources=true_sources,
     )
     exp_rnlgcg = RNLGCG(
         g=g,
@@ -346,7 +345,6 @@ def experiment(n_runs=10):
         problem="rkhs",
         R=R,
         sample_size=200,
-        # true_sources=true_sources,
     )
 
     # PDAP
@@ -509,6 +507,7 @@ def experiment(n_runs=10):
             )
             compute_distances(u_rnlgcg)
 
+            # # Visualize convergence behavior
             # logging.getLogger().setLevel(logging.WARNING)  # Supress logging
             # plt.semilogy(
             #     np.arange(len(objective_values_rnlgcg)),

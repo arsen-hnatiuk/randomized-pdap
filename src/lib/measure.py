@@ -57,9 +57,7 @@ class Measure:
         else:
             values = fct(self.support.copy())
         if len(values.shape) > 1:
-            # values = values.T
             result = np.tensordot(values, self.coefficients, axes=([0], [0]))
-            # result = result.flatten()
         else:
             result = np.tensordot(values, self.coefficients, axes=([0], [0]))
         return result

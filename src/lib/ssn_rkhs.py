@@ -56,7 +56,7 @@ class SSN_RKHS:
         theta = tol  # Set initial value for the step length parameter
         Id = np.identity(len(u_0))
         initial_j = self.j(u_0)
-        q = u_0  # + self.p(u_0)
+        q = u_0
         prox_q = self.prox(q)  # The actual iterate
         psi_val = min(self.Psi(prox_q), self.Psi(q))
         k = 0
@@ -95,10 +95,6 @@ class SSN_RKHS:
             psi_val = self.Psi(prox_q)
             k += 1
 
-        # if self.log_results:
-        #     logging.info(
-        #         f"SSN in {len(prox_q)} dimensions converged in {k} iterations to tolerance {tol:.3E}"
-        #     )
         if self.j(prox_q) <= initial_j:
             return prox_q
         else:

@@ -350,7 +350,6 @@ class RNLGCG:
         temperature: float = 1.0,
         log_results: bool = True,
     ) -> tuple:
-        # self.M = min(self.M_0, float(self.j(u_0) / self.alpha))
         epsilon = max(1, 0.25 * self.j(u_0))
         k = 0
         initial_time = time.perf_counter()
@@ -380,134 +379,6 @@ class RNLGCG:
                 coefficients = u_lm.coefficients
                 positions = u_lm.support
                 if log_results:
-                    # p_u = self.p(u_lm)
-                    # grad_p_u = self.grad_p(u_lm)
-                    # hess_p_u = self.hess_p(u_lm)
-                    # logging.info(
-                    #     f"grad norms: {[np.linalg.norm(grad) for grad in grad_p_u(positions)]}"
-                    # )
-                    # # random_point = np.random.random(len(positions[0]))
-                    # # r_point = random_point / np.linalg.norm(random_point)
-                    # # eta = np.random.randn(len(r_point))
-                    # # eta -= r_point * (r_point @ eta)
-                    # # eta /= np.linalg.norm(eta)
-                    # # h = 1e-8
-                    # # perturbed = (r_point + h * eta) / np.linalg.norm(r_point + h * eta)
-                    # # logging.info(
-                    # #     f"grad error: {np.linalg.norm(grad_p_u(r_point) @ eta - (p_u(perturbed)-p_u(r_point))/h)}"
-                    # # )
-                    # # logging.info(
-                    # #     f"hess error: {np.linalg.norm(hess_p_u(r_point) @ eta - (grad_p_u(perturbed)-grad_p_u(r_point))/h)}"
-                    # # )
-                    # for point, coef, hess in zip(
-                    #     positions, coefficients, hess_p_u(positions)
-                    # ):
-                    #     local_base = self.tangential_base(point)
-                    #     projected_hess = local_base.T @ hess @ local_base
-                    #     logging.info(
-                    #         f"Hessians: {np.sign(coef)*np.linalg.eigvals(projected_hess)}"
-                    #     )
-
-                    # # grad_errors = []
-                    # grad_e_errors = []
-                    # # hess_errors = []
-                    # hess_e_errors = []
-                    # eta_p_og = np.random.random(positions.shape)
-                    # eta_w_og = np.random.random(coefficients.shape)
-                    # eta_p = eta_p_og.copy()
-                    # eta_w = eta_w_og.copy()
-                    # # logging.info(
-                    # #     f"hess old vs new: {np.linalg.norm(self.hess_f_N_a(eta_w, eta_p) - self.hess_f_N(eta_w, eta_p))}"
-                    # # )
-                    # # projections = [
-                    # #     np.eye(len(position)) - np.outer(position, position)
-                    # #     for position in positions
-                    # # ]
-                    # # projections.append(np.eye(len(coefficients)))
-                    # # proj = sp.linalg.block_diag(*projections)
-                    # # for i, point in enumerate(positions):
-                    # #     e_p = eta_p[i].copy()
-                    # #     e_p -= point * (point @ e_p)
-                    # #     e_p /= np.linalg.norm(e_p)
-                    # #     eta_p[i] = e_p.copy()
-                    # # direction_vector = np.concatenate([eta_p.flatten(), eta_w])
-                    # direction_vector_e = np.concatenate([eta_p_og.flatten(), eta_w_og])
-                    # # vector = np.concatenate([positions.flatten(), coefficients])
-                    # # logging.info(
-                    # #     f"Projection: {vector@self.hess_f_N(coefficients, positions) @ direction_vector}"
-                    # # )
-                    # # logging.info(
-                    # #     f"Symmetry: {vector@self.hess_f_N(coefficients, positions) @ direction_vector-direction_vector@self.hess_f_N(coefficients, positions) @ vector}"
-                    # # )
-                    # for h in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8]:
-                    #     # perturbed_p = positions + h * eta_p
-                    #     # perturbed_p = self.project_into_domain(perturbed_p)
-                    #     # perturbed_w = coefficients + h * eta_w
-                    #     # neg_perturbed_p = positions - h * eta_p
-                    #     # neg_perturbed_p = self.project_into_domain(neg_perturbed_p)
-                    #     # neg_perturbed_w = coefficients - h * eta_w
-                    #     # grad_errors.append(
-                    #     #     np.linalg.norm(
-                    #     #         self.grad_j_N(coefficients, positions)
-                    #     #         @ direction_vector
-                    #     #         - (
-                    #     #             self.j_N(perturbed_w, perturbed_p)
-                    #     #             - self.j_N(neg_perturbed_w, neg_perturbed_p)
-                    #     #         )
-                    #     #         / (2 * h)
-                    #     #     )
-                    #     # )
-                    #     grad_e_errors.append(
-                    #         np.linalg.norm(
-                    #             self.grad_j_N(coefficients, positions)
-                    #             @ direction_vector_e
-                    #             - (
-                    #                 self.j_N(
-                    #                     coefficients + h * eta_w_og,
-                    #                     positions + h * eta_p_og,
-                    #                 )
-                    #                 - self.j_N(
-                    #                     coefficients - h * eta_w_og,
-                    #                     positions - h * eta_p_og,
-                    #                 )
-                    #             )
-                    #             / (2 * h)
-                    #         )
-                    #     )
-                    #     # hess_errors.append(
-                    #     #     np.linalg.norm(
-                    #     #         self.hess_f_N(coefficients, positions)
-                    #     #         @ direction_vector
-                    #     #         - (
-                    #     #             proj @ self.grad_j_N(perturbed_w, perturbed_p)
-                    #     #             - proj
-                    #     #             @ self.grad_j_N(neg_perturbed_w, neg_perturbed_p)
-                    #     #         )
-                    #     #         / (2 * h)
-                    #     #     )
-                    #     # )
-                    #     hess_e_errors.append(
-                    #         np.linalg.norm(
-                    #             self.hess_f_N(coefficients, positions)
-                    #             @ direction_vector_e
-                    #             - (
-                    #                 self.grad_j_N(
-                    #                     coefficients + h * eta_w_og,
-                    #                     positions + h * eta_p_og,
-                    #                 )
-                    #                 - self.grad_j_N(
-                    #                     coefficients - h * eta_w_og,
-                    #                     positions - h * eta_p_og,
-                    #                 )
-                    #             )
-                    #             / (2 * h)
-                    #         )
-                    #     )
-                    # # logging.info(f"grad error: {grad_errors}")
-                    # logging.info(f"grad e error: {grad_e_errors}")
-                    # # logging.info(f"hess error: {hess_errors}")
-                    # logging.info(f"hess e error: {hess_e_errors}")
-
                     try:
                         # Compute the eigenvalues of the parameterized Hesse
                         if self.Omega_type == "sphere":
@@ -531,18 +402,6 @@ class RNLGCG:
                         )
                     except np.linalg.LinAlgError:
                         pass
-
-                    # hess_p_u_vals = self.hess_p(u_lm)(u_lm.support)
-                    # grad_p_u_vals = self.grad_p(u_lm)(u_lm.support)
-                    # far_points = 0
-                    # for i, x in enumerate(u_lm.support):
-                    #     e_vals = np.linalg.eigvals(hess_p_u_vals[i])
-                    #     logging.info(x)
-                    #     logging.info(np.linalg.norm(grad_p_u_vals[i]))
-                    #     logging.info(
-                    #         f"min: {np.min(e_vals):.3E}, max: {np.max(e_vals):.3E}"
-                    #     )
-                    #     logging.info("-" * 50)
 
                 newton_iters = 0
                 newton_type = "Newton"
@@ -595,25 +454,9 @@ class RNLGCG:
                 iterate_values = [self.j(iterate) for iterate in all_iterates]
                 choice_index = np.nanargmin(iterate_values)
                 u = all_iterates[choice_index].copy()
-
-                # # Check ascent: indicator that something is wrong
-                # if self.j(u) > objective_values[-1] + 1e-12:
-                #     logging.warning("Objective increase")
-                # if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
-                #     u.coefficients, ord=1
-                # ) > self.M:
-                #     logging.warning(
-                #         f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
-                #     )
             else:
                 u = u_plus.copy()
                 choice_index = "N/A"
-
-            # if len(u.coefficients) and choice_index != 1:
-            #     u = self.finite_dimensional_step(
-            #         u.copy(),
-            #         log_results,
-            #     )
 
             # Update metrics
             times.append(time.perf_counter() - initial_time)
@@ -625,41 +468,8 @@ class RNLGCG:
                 loss_values.append(None)
             us.append(u)
 
-            # sample = self.sample_ball(1000, 0.1)
-            # if len(u.coefficients):
-            #     cought = np.zeros(10)
-            #     for x in self.true_sources:
-            #         distances = np.linalg.norm(x - u.support, axis=1)
-            #         local_cought = False
-            #         for i in range(10):
-            #             if any(distances < 0.01 * (i + 1)):
-            #                 cought[i:] += 1
-            #                 local_cought = True
-            #                 break
-            #         # if not local_cought and k > 0.9 * len(self.true_sources):
-            #         #     local_sample = x + sample
-            #         #     local_p_vals = self.p(u)(local_sample)
-            #         #     max_ind = np.argmax(local_p_vals)
-            #         #     local_grads = np.linalg.norm(
-            #         #         self.grad_p(u)(local_sample[max_ind])
-            #         #     )
-            #         #     logging.info("-" * 100)
-            #         #     logging.info(f"max p: {local_p_vals[max_ind]}")
-            #         #     logging.info(f"max grad norm: {local_grads}")
-            #     logging.info(f"Number of true sources at distance 0.01*i: {cought}")
-
             if abs(objective_values[-1] - optimum) < 1e-10:
                 break
-
-            # far_points = 0
-            # for i, x in enumerate(u.support):
-            #     if (
-            #         np.min(np.linalg.norm(x - self.true_sources, axis=1).flatten())
-            #         > 0.2
-            #     ):
-            #         far_points += 1
-            # logging.info(f"far points: {far_points}")
-            # cought = np.zeros(10)
 
             # GCG step
             p_u = self.p(u)

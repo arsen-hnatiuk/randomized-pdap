@@ -61,7 +61,6 @@ class RPDAP:
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.M = M  # Bound on the norm of iterates
-        self.Bredies_M = np.linalg.norm(self.target) ** 2 / (2 * self.alpha)
         self.machine_precision = 2e-13
         self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
@@ -77,7 +76,6 @@ class RPDAP:
         self.sample_size = sample_size
         self.sampling_probability = sampling_probability
         self.search_method = search_method
-        # self.consecutive_exits = 0
         if problem == "euclidean":
             self.finite_dimensional_step = self.finite_dimensional_step_euclidean
         else:
@@ -208,32 +206,9 @@ class RPDAP:
             v = Measure(
                 support=found_points, coefficients=self.M * np.sign(p_u(found_points))
             )
-            # v = Measure(
-            #     support=[found_points[0]],
-            #     coefficients=[self.Bredies_M * np.abs(best_val) / self.alpha],
-            # )
         else:
             v = Measure()
         eta = 4 / (k + 5)
-        # def bredied_varphi(x):
-        #     if x <= self.Bredies_M:
-        #         return self.alpha * x
-        #     else:
-        #         return 0.5 * self.alpha * (x**2 + self.Bredies_M**2) / self.Bredies_M
-
-        # eta = min(
-        #     1,
-        #     (
-        #         self.alpha * np.linalg.norm(u.coefficients, ord=1)
-        #         - bredied_varphi(np.linalg.norm(v.coefficients, ord=1))
-        #         - u.duality_pairing(p_u)
-        #         + v.duality_pairing(p_u)
-        #     )
-        #     / np.linalg.norm(
-        #         u.duality_pairing(self.kernel) - v.duality_pairing(self.kernel)
-        #     )
-        #     ** 2,
-        # )
         u_plus = u * (1 - eta) + v * eta
         return u_plus, success, epsilon, phi_val
 
@@ -249,9 +224,6 @@ class RPDAP:
         log_results: bool = True,
     ) -> dict:
         u = u_0 * 1
-        # self.M = float(
-        #     max(min(self.M, self.j(u) / self.alpha), 1)
-        # )  # Bound on the norm of iterates
         epsilon = max(1, 0.25 * self.j(u))
         u_plus = u * 1
         k = 0
@@ -263,34 +235,12 @@ class RPDAP:
         objective_values = []
         loss_values = []
         us = []
-        # exits = 0
         while epsilon > tol and (time.perf_counter() - initial_time) < max_time:
-            # if criterion < tol and mode == "lazy":
-            #     break
-            # elif criterion < tol and exits > self.consecutive_exits:
-            #     break
-            # elif criterion < tol:
-            #     exits += 1
-            # else:
-            #     exits = 0
-
             if len(u_plus.coefficients):
                 t = time.perf_counter()
-                u = self.finite_dimensional_step(u_plus, log_results)  # u_plus.copy()
+                u = self.finite_dimensional_step(u_plus, log_results)
                 coef_time += time.perf_counter() - t
                 self.M = float(self.j(u) / self.alpha)
-
-                # # Check ascent: indicator that something is wrong
-                # if self.j(u) > objective_values[-1] + 1e-12:
-                #     logging.warning(
-                #         f"previous: {objective_values[-1]}, new: {self.j(u)}, gcg: {self.j(u_plus)}"
-                #     )
-                # if (self.j(u) - self.g(u.coefficients)) < 0 or np.linalg.norm(
-                #     u.coefficients, ord=1
-                # ) > self.M:
-                #     logging.warning(
-                #         f"f: {self.j(u)-self.g(u.coefficients)}, M: {self.M}, norm: {np.linalg.norm(u.coefficients, ord=1)}"
-                #     )
 
             # Update metrics
             times.append(time.perf_counter() - initial_time)
@@ -301,15 +251,6 @@ class RPDAP:
             else:
                 loss_values.append(None)
             us.append(u)
-
-            # cought = np.zeros(10)
-            # for x in self.true_sources:
-            #     distances = np.linalg.norm(x - u.support, axis=1)
-            #     for i in range(10):
-            #         if any(distances < 0.01 * (i + 1)):
-            #             cought[i:] += 1
-            #             break
-            # logging.info(f"Number of true sources at distance 0.01*i: {cought}")
 
             if abs(objective_values[-1] - optimum) < 1e-10:
                 break

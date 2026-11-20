@@ -42,6 +42,7 @@ class GlobalSearch:
         self.grad_p = grad_p
         self.hess_p = hess_p
         self.newton_tolerance = newton_tolerance
+        self.current_tolerance = newton_tolerance
         self.sampling_probabilty = sampling_probability
         self.sample_size = sample_size
         self.stop_search = 5
@@ -227,7 +228,7 @@ class GlobalSearch:
             sorted_points[1:], sorted_vals[1:], sorted_lipschitzs[1:]
         ):
             distances = np.linalg.norm(separated_points - point, axis=1)
-            if all(distances > max(mesh, self.newton_tolerance)):
+            if all(distances > max(mesh, self.current_tolerance)):
                 separated_points = np.vstack((separated_points, [point]))
                 separated_vals = np.append(separated_vals, val)
                 separated_lipschitzs = np.append(separated_lipschitzs, lipschitz)
@@ -244,7 +245,6 @@ class GlobalSearch:
     ) -> tuple:
         lipschitz_function = lambda x: np.linalg.norm(grad_p_u(x), axis=1)
         success = False
-        # sampled_local = False
         mesh_reduction = self.compute_mesh_reduction()
         mesh = (
             max([bound[1] - bound[0] for bound in self.Omega])
@@ -258,6 +258,7 @@ class GlobalSearch:
             grid = np.vstack([grid, u.support])
         grid_vals = p_norm(grid)
         lipschitzs = []
+        lipschitz_constant = 0
         mesh = mesh_reduction * mesh
 
         best_index = np.argmax(grid_vals)
@@ -270,7 +271,7 @@ class GlobalSearch:
         if success:
             return success, grid, grid_vals, best_point, best_val
 
-        while mesh > self.newton_tolerance:  # or not sampled_local:
+        while mesh > self.current_tolerance:
             if not len(lipschitzs):
                 lipschitzs = self.batch_compute(
                     grid, lipschitz_function, self.grad_batch
@@ -282,6 +283,8 @@ class GlobalSearch:
                 del points_new
                 lipschitzs = np.append(lipschitzs, points_new_lipschitzs)
                 del points_new_lipschitzs
+            lipschitz_constant = max(lipschitz_constant, np.max(lipschitzs))
+            # self.current_tolerance = max(self.newton_tolerance, epsilon/(2*self.M*lipschitz_constant))
 
             grid, grid_vals, lipschitzs = self.separate_points(
                 grid, grid_vals, mesh, best_val, lipschitzs
@@ -327,8 +330,6 @@ class GlobalSearch:
             del starting_points
             del points_new_raw
             del points_new_vals
-
-            # sampled_local = True  # We want to enter the loop at least once
 
         if not len(lipschitzs):
             lipschitzs = self.batch_compute(grid, lipschitz_function, self.grad_batch)
@@ -465,44 +466,6 @@ class GlobalSearch:
                     p_vals_minus > batch_vals
                 )
                 keep_optimizing_index = plus_bigges_index | minus_bigges_index
-
-                # # Perform gradient ascent on those points that did not ascend
-                # gradient_indices = np.logical_not(keep_optimizing_index)
-                # if np.any(gradient_indices):
-                #     gradient_new_points_plus, gradient_new_points_minus = (
-                #         self.grad_steps(
-                #             batch_points[gradient_indices],
-                #             gradients[gradient_indices],
-                #             p_norm,
-                #         )
-                #     )
-                #     projected_gradient_new_points_plus = self.project_into_domain(
-                #         gradient_new_points_plus
-                #     ).copy()
-                #     projected_new_points_plus[gradient_indices] = (
-                #         projected_gradient_new_points_plus
-                #     )
-                #     projected_gradient_new_points_minus = self.project_into_domain(
-                #         gradient_new_points_minus
-                #     ).copy()
-                #     projected_new_points_minus[gradient_indices] = (
-                #         projected_gradient_new_points_minus
-                #     )
-                #     gradient_p_vals_plus = p_norm(projected_gradient_new_points_plus)
-                #     p_vals_plus[gradient_indices] = gradient_p_vals_plus
-                #     gradient_p_vals_minus = p_norm(projected_gradient_new_points_minus)
-                #     p_vals_minus[gradient_indices] = gradient_p_vals_minus
-                #     gradient_plus_bigges_index = (
-                #         gradient_p_vals_plus > gradient_p_vals_minus
-                #     ) & (gradient_p_vals_plus > batch_vals[gradient_indices])
-                #     plus_bigges_index[gradient_indices] = gradient_plus_bigges_index
-                #     gradient_minus_bigges_index = (
-                #         gradient_p_vals_minus > gradient_p_vals_plus
-                #     ) & (gradient_p_vals_minus > batch_vals[gradient_indices])
-                #     minus_bigges_index[gradient_indices] = gradient_minus_bigges_index
-                #     keep_optimizing_index[gradient_indices] = (
-                #         gradient_plus_bigges_index | gradient_minus_bigges_index
-                #     )
 
                 p_vals = np.maximum(np.maximum(p_vals_plus, p_vals_minus), batch_vals)
                 projected_new_points = batch_points.copy()
