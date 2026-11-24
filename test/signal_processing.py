@@ -211,7 +211,7 @@ def experiment(n_runs=10):
         p=p,
         grad_p=grad_p,
         hess_p=hess_p,
-        global_search_resolution=66,
+        global_search_resolution=80,
         sampling_probability=1 - 1e-6,
         sample_size=200,
     )
@@ -231,17 +231,17 @@ def experiment(n_runs=10):
         grad_j_N=grad_j_N,
         alpha=alpha,
         Omega=Omega,
-        global_search_resolution=60,
+        global_search_resolution=80,
         sample_size=200,
         sampling_probability=1 - 1e-16,
         R=0.1,
     )
-    exp_rpdap.newton_tolerance = (
+    exp_rpdap.newton_tolerance = 0.5*(
         Omega[0][1] - Omega[0][0]
-    ) / exp_rpdap.global_search_resolution
-    exp_rnlgcg.newton_tolerance = (
+    ) / (exp_rpdap.global_search_resolution+1)
+    exp_rnlgcg.newton_tolerance = 0.5*(
         Omega[0][1] - Omega[0][0]
-    ) / exp_rnlgcg.global_search_resolution
+    ) / (exp_rnlgcg.global_search_resolution+1)
 
     resolution = 0.05
 

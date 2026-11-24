@@ -301,7 +301,7 @@ def experiment(n_runs=10):
         hess_p=hess_p,
         global_search_resolution=6,
         sampling_probability=1 - 1e-6,
-        sample_size=250,
+        sample_size=200,
         X=X,
         reproducing_kernel=reproducing_kernel,
         objective_offset=objective_offset,
@@ -322,7 +322,7 @@ def experiment(n_runs=10):
         Omega=Omega,
         global_search_resolution=6,
         sampling_probability=1 - 1e-16,
-        sample_size=250,
+        sample_size=200,
         X=X,
         reproducing_kernel=reproducing_kernel,
         objective_offset=objective_offset,
@@ -331,12 +331,12 @@ def experiment(n_runs=10):
         problem="rkhs",
         R=R,
     )
-    exp_rpdap.newton_tolerance = (
+    exp_rpdap.newton_tolerance = 0.5*(
         Omega[0][1] - Omega[0][0]
-    ) / exp_rpdap.global_search_resolution
-    exp_rnlgcg.newton_tolerance = (
+    ) / (exp_rpdap.global_search_resolution+1)
+    exp_rnlgcg.newton_tolerance = 0.5*(
         Omega[0][1] - Omega[0][0]
-    ) / exp_rnlgcg.global_search_resolution
+    ) / (exp_rnlgcg.global_search_resolution+1)
 
     resolution = 0.01
 
