@@ -533,6 +533,175 @@ def experiment(n_runs=10):
     logging.info("&" * 100)
     logging.info("")
 
+    # Single point sampling PDAP
+    logging.info("Single-Sample PDAP")
+    convergence_times = []
+    converged = 0
+    for i in range(n_runs):
+        logging.info("-" * 100)
+        logging.info(f"Run {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rpdap.solve(
+                tol=-1,
+                sampling="single",
+                mode="exact",
+                log_results=False,
+                optimum=optimum,
+                max_time=1800,
+            )
+        )
+        compute_distances(u_single)
+        if objective_values_single[-1] - optimum < 1e-10:
+            converged += 1
+            convergence_times.append(times_single[-1])
+    if converged:
+        convergence_rate = 100 * converged / n_runs
+        convergence_time_mean = np.mean(convergence_times)
+        convergence_time_std = np.std(convergence_times)
+        logging.info(
+            f"Algorithm converged in {convergence_rate:.0f}% of the runs, with a mean +/- st.d. convergence time of {convergence_time_mean:.0f}+/-{convergence_time_std:.0f} seconds."
+        )
+    else:
+        logging.info("None of the runs converged")
+    logging.info("&" * 100)
+    logging.info("")
+    
+    # Single point sampling LPDAP
+    logging.info("Single-Sample LPDAP")
+    convergence_times = []
+    converged = 0
+    for i in range(n_runs):
+        logging.info("-" * 100)
+        logging.info(f"Run {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rpdap.solve(
+                tol=-1,
+                sampling="single",
+                mode="lazy",
+                log_results=False,
+                optimum=optimum,
+                max_time=1800,
+            )
+        )
+        compute_distances(u_single)
+        if objective_values_single[-1] - optimum < 1e-10:
+            converged += 1
+            convergence_times.append(times_single[-1])
+    if converged:
+        convergence_rate = 100 * converged / n_runs
+        convergence_time_mean = np.mean(convergence_times)
+        convergence_time_std = np.std(convergence_times)
+        logging.info(
+            f"Algorithm converged in {convergence_rate:.0f}% of the runs, with a mean +/- st.d. convergence time of {convergence_time_mean:.0f}+/-{convergence_time_std:.0f} seconds."
+        )
+    else:
+        logging.info("None of the runs converged")
+    logging.info("&" * 100)
+    logging.info("")
+
+    # Single point sampling NLGCG
+    logging.info("Single-Sample NLGCG")
+    convergence_times = []
+    converged = 0
+    for i in range(n_runs):
+        logging.info("-" * 100)
+        logging.info(f"Run {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rnlgcg.solve(
+                tol=-1,
+                sampling="single",
+                mode="lazy",
+                log_results=False,
+                optimum=optimum,
+                max_time=1800,
+            )
+        )
+        compute_distances(u_single)
+        if objective_values_single[-1] - optimum < 1e-10:
+            converged += 1
+            convergence_times.append(times_single[-1])
+    logging.info("-" * 100)
+    if converged:
+        convergence_rate = 100 * converged / n_runs
+        convergence_time_mean = np.mean(convergence_times)
+        convergence_time_std = np.std(convergence_times)
+        logging.info(
+            f"Algorithm converged in {convergence_rate:.0f}% of the runs, with a mean +/- st.d. convergence time of {convergence_time_mean:.0f}+/-{convergence_time_std:.0f} seconds."
+        )
+    else:
+        logging.info("None of the runs converged")
+    logging.info("&" * 100)
+    logging.info("")
+
+    # RGCG
+    logging.info("RGCG")
+    convergence_times = []
+    converged = 0
+    exp_rpdap.newton_tolerance = 0.6
+    for i in range(n_runs):
+        logging.info("-" * 100)
+        logging.info(f"Run {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rpdap.solve(
+                tol=-1,
+                sampling="stochastic",
+                mode="exact",
+                acceleration=False,
+                log_results=False,
+                optimum=optimum,
+                max_time=1800,
+            )
+        )
+        compute_distances(u_single)
+        if objective_values_single[-1] - optimum < 1e-10:
+            converged += 1
+            convergence_times.append(times_single[-1])
+    if converged:
+        convergence_rate = 100 * converged / n_runs
+        convergence_time_mean = np.mean(convergence_times)
+        convergence_time_std = np.std(convergence_times)
+        logging.info(
+            f"Algorithm converged in {convergence_rate:.0f}% of the runs, with a mean +/- st.d. convergence time of {convergence_time_mean:.0f}+/-{convergence_time_std:.0f} seconds."
+        )
+    else:
+        logging.info("None of the runs converged")
+    logging.info("&" * 100)
+    logging.info("")
+
+    # Single sample GCG
+    logging.info("Single-Sample GCG")
+    convergence_times = []
+    converged = 0
+    for i in range(n_runs):
+        logging.info("-" * 100)
+        logging.info(f"Run {i+1}/{n_runs}")
+        u_single, times_single, supports_single, objective_values_single, _, _ = (
+            exp_rpdap.solve(
+                tol=-1,
+                sampling="single",
+                mode="exact",
+                acceleration=False,
+                log_results=False,
+                optimum=optimum,
+                max_time=1800,
+            )
+        )
+        compute_distances(u_single)
+        if objective_values_single[-1] - optimum < 1e-10:
+            converged += 1
+            convergence_times.append(times_single[-1])
+    if converged:
+        convergence_rate = 100 * converged / n_runs
+        convergence_time_mean = np.mean(convergence_times)
+        convergence_time_std = np.std(convergence_times)
+        logging.info(
+            f"Algorithm converged in {convergence_rate:.0f}% of the runs, with a mean +/- st.d. convergence time of {convergence_time_mean:.0f}+/-{convergence_time_std:.0f} seconds."
+        )
+    else:
+        logging.info("None of the runs converged")
+    logging.info("&" * 100)
+    logging.info("")
+
 
 if __name__ == "__main__":
     experiment()
