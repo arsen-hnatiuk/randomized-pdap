@@ -595,7 +595,6 @@ def experiment(n_runs=10):
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 2e-2)
-    # plt.xlim(0, 0.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()
@@ -698,7 +697,6 @@ def experiment(n_runs=10):
     styles = ["-", "--"]
     for signal, name, style in zip([true_vals, pred_vals], names, styles):
         plt.plot(a, signal, style, label=name)
-    # plt.xlabel("Time")
     ax.legend()
     plt.savefig(results_dir / "solution.png", bbox_inches="tight")
     plt.close()
