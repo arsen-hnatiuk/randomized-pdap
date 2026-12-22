@@ -79,7 +79,7 @@ class RNLGCG:
         self.global_search_resolution = global_search_resolution
         self.grad_j_N = grad_j_N
         self.machine_precision = 2e-13
-        self.max_steps = 100000
+        self.max_steps = 10000
         self.ssn_steps = ssn_steps
         self.newton_tolerance = newton_tolerance
         self.Omega_type = Omega_type

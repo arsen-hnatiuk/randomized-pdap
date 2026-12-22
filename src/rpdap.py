@@ -65,7 +65,7 @@ class RPDAP:
         self.C_0 = C_0
         self.C_raw = self.C_0  # curvature constant without the M part
         self.machine_precision = 2e-13
-        self.max_steps = 100000
+        self.max_steps = 10000
         self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
