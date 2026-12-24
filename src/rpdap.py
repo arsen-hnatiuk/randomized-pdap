@@ -28,6 +28,7 @@ class RPDAP:
         objective_offset: float = 0,
         newton_tolerance: float = 5e-2,
         M: float = 1e6,
+        C_0: float = 1.0,
         ssn_steps: int = 1000,
         target: np.ndarray = np.array([]),
         X: np.ndarray = np.array([]),
@@ -61,7 +62,10 @@ class RPDAP:
         self.alpha = alpha
         self.Omega = Omega  # Example [[0,1],[1,2]] for [0,1]x[1,2]
         self.M = M  # Bound on the norm of iterates
+        self.C_0 = C_0
+        self.C_raw = self.C_0  # curvature constant without the M part
         self.machine_precision = 2e-13
+        self.max_steps = 10000
         self.objective_offset = objective_offset
         self.ssn_steps = ssn_steps
         self.global_search_resolution = global_search_resolution
@@ -172,7 +176,10 @@ class RPDAP:
         p_u: Callable,
         temperature: float,
         log_results: bool = True,
+        acceleration: bool = True,
     ) -> tuple:
+        j_initial = self.j(u)
+        condition = False
         global_search = GlobalSearch(
             Omega=self.Omega,
             M=self.M,
@@ -190,6 +197,7 @@ class RPDAP:
             sampling_probability=self.sampling_probability,
             search_method=self.search_method,
             log_results=log_results,
+            acceleration=acceleration,
         )
         if mode == "lazy":
             global_search_epsilon = epsilon
@@ -199,7 +207,7 @@ class RPDAP:
             u, global_search_epsilon, q_u, p_u, temperature
         )
         del global_search
-        phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        phi_val = self.M * max(best_val - self.alpha, 0) + q_u
         if phi_val < epsilon:
             epsilon /= 2
         if phi_val > q_u:
@@ -210,6 +218,47 @@ class RPDAP:
             v = Measure()
         eta = 4 / (k + 5)
         u_plus = u * (1 - eta) + v * eta
+
+        if not acceleration: 
+            # Perform pure GCG step
+            updates = 0
+            self.C_raw /= 2
+            phi = max(0, phi_val)
+            while not condition:
+                # Increase C_raw until it satisfies the descent condition
+                updates += 1
+                self.C_raw *= 2
+                Curv = self.C_raw * self.M**2
+                eta = min(1, phi / Curv)
+                u_plus = u * (1 - eta) + v * eta
+                jdiff = self.j(u_plus) - j_initial
+                if phi <= Curv:
+                    expected_decrease = -0.5 * phi**2 / Curv
+                else:
+                    expected_decrease = 0.5 * Curv - phi
+                if (
+                    abs(expected_decrease) < self.machine_precision
+                    and jdiff < self.machine_precision
+                ):
+                    condition = True
+                else:
+                    condition = jdiff <= expected_decrease
+            if updates < 2:
+                # There has been no increase of the curvature constant, try a smaller value
+                while condition and self.C_raw >= self.C_0:
+                    previous_u_plus = u_plus.copy()
+                    self.C_raw /= 2
+                    Curv = self.C_raw * self.M**2
+                    eta = min(1, phi / Curv)
+                    u_plus = u * (1 - eta) + v * eta
+                    jdiff = self.j(u_plus) - j_initial
+                    if phi <= Curv:
+                        expected_decrease = -0.5 * phi**2 / Curv
+                    else:
+                        expected_decrease = 0.5 * Curv - phi
+                    condition = jdiff <= expected_decrease
+                self.C_raw *= 2
+                u_plus = previous_u_plus.copy()
         return u_plus, success, epsilon, phi_val
 
     def solve(
@@ -218,11 +267,13 @@ class RPDAP:
         optimum: float = 0,
         sampling: str = "stochastic",
         mode: str = "lazy",
+        acceleration: bool = True,
         temperature: float = 1.0,
         u_0: Measure = Measure(),
         max_time: float = 3600.0,
         log_results: bool = True,
     ) -> dict:
+        self.C_raw = self.C_0
         u = u_0 * 1
         epsilon = max(1, 0.25 * self.j(u))
         u_plus = u * 1
@@ -236,11 +287,14 @@ class RPDAP:
         loss_values = []
         us = []
         while epsilon > tol and (time.perf_counter() - initial_time) < max_time:
-            if len(u_plus.coefficients):
+            epsilon = max(epsilon, self.machine_precision) # For single-sampling
+            if len(u_plus.coefficients) and acceleration:
                 t = time.perf_counter()
                 u = self.finite_dimensional_step(u_plus, log_results)
                 coef_time += time.perf_counter() - t
-                self.M = float(self.j(u) / self.alpha)
+            else:
+                u = u_plus * 1
+            self.M = float(self.j(u) / self.alpha)
 
             # Update metrics
             times.append(time.perf_counter() - initial_time)
@@ -252,7 +306,7 @@ class RPDAP:
                 loss_values.append(None)
             us.append(u)
 
-            if abs(objective_values[-1] - optimum) < 1e-10:
+            if abs(objective_values[-1] - optimum) < 1e-10 or (tol>0 and k>self.max_steps):
                 break
 
             # GCG step
@@ -269,26 +323,27 @@ class RPDAP:
                 p_u=p_u,
                 temperature=temperature,
                 log_results=log_results,
+                acceleration=acceleration,
             )
             search_time += time.perf_counter() - t
 
             if log_results:
                 if self.test_F:
                     logging.info(
-                        f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E}, test_loss: {self.test_F(u):.3E}, objective {self.j(u):.12E}"
+                        f"{k}: Lazy {success}, varphi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E}, test_loss: {self.test_F(u):.3E}, objective {self.j(u):.12E}"
                     )
                 else:
                     logging.info(
-                        f"{k}: Lazy {success}, Phi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"
+                        f"{k}: Lazy {success}, varphi {phi_val:.2E}, epsilon: {epsilon:.2E}, support {len(u.support)}, q_u {q_u:.2E} objective {self.j(u):.12E}"
                     )
             k += 1
         if self.test_F:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E} in {k} iterations"
             )
         else:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E} in {k} iterations"
             )
         if log_results:
             logging.info(f"search time: {search_time:.3E}, coef time: {coef_time:.3E}")

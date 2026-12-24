@@ -247,7 +247,7 @@ def experiment(n_runs=10):
 
     # PDAP
     logging.info(f"Computing PDAP solution")
-    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, _ = exp_rpdap.solve(
+    u_pdap, times_pdap, supports_pdap, objective_values_pdap, _, us_pdap = exp_rpdap.solve(
         tol=convergence_tolerance,
         sampling="deterministic",
         mode="exact",
@@ -564,7 +564,6 @@ def experiment(n_runs=10):
     plt.ylabel("Objective residual")
     plt.xlabel("Time (s)")
     plt.ylim(1e-10, 100)
-    # plt.xlim(0, 7.5)
     ax.legend()
     plt.savefig(results_dir / "residuals.png", bbox_inches="tight")
     plt.close()
@@ -679,6 +678,18 @@ def experiment(n_runs=10):
     ax.legend()
     plt.savefig(results_dir / "solution.png", bbox_inches="tight")
     plt.close()
+
+    # Plot dual variable
+    u_int = us_pdap[7]
+    u_fin = us_pdap[-1]
+    a = np.arange(Omega[0][0], Omega[0][1], 0.005)
+    for u, name in zip([u_int, u_fin], ["intermediate_dual_variable.png", "final_dual_variable.png"]):
+        p_u = p(u)
+        vals = np.abs(p_u(a))
+        plt.plot(a, vals)
+        plt.xlim(0, 20)
+        plt.savefig(results_dir / name, bbox_inches="tight")
+        plt.close()
 
     logging.getLogger().setLevel(logging.INFO)  # Reinstate logging
 

@@ -31,6 +31,7 @@ class GlobalSearch:
         simple_batch: int = 1000000,
         grad_batch: int = 1000000,
         log_results: bool = True,
+        acceleration: bool = True,
     ) -> None:
         self.Omega = Omega
         self.M = M
@@ -51,6 +52,8 @@ class GlobalSearch:
         self.grad_batch = grad_batch
         self.search_method = search_method
         self.log_results = log_results
+        self.acceleration = acceleration
+        self.mode = mode
         if mode == "deterministic":
             self.get_grid = self.deterministic_grid
         elif mode == "stochastic":
@@ -497,7 +500,6 @@ class GlobalSearch:
                 del p_vals
 
             point_steps += 1
-
         return success, grid, grid_vals, best_point, best_val
 
     def post_process_global_search(
@@ -539,42 +541,67 @@ class GlobalSearch:
         p_norm = lambda x: np.abs(np.array(np.nan_to_num(p_u(x))))
         grad_p = self.grad_p(u)
         hess_p = self.hess_p(u)
+        success_initial = False
+        u_grid = u.copy()
+        grid_vals_initial = []
 
-        if len(u.support) and epsilon < 1e10:
-            # Perform Newton on current support points to find lazy solution
+        if len(u.support) and epsilon < 1e10 and self.acceleration:
+            # Perform Newton on current support points to find local improvements
             grid = u.support.copy()
             grid_vals = p_norm(grid)
             max_ind = np.argmax(grid_vals)
             best_val = grid_vals[max_ind]
             best_point = grid[max_ind].copy()
             success, grid, grid_vals, best_point, best_val = self.newton_steps(
-                p_norm,
-                grad_p,
-                hess_p,
-                grid,
-                grid_vals,
-                epsilon,
-                best_point,
-                best_val,
-                q_u,
+                p_norm=p_norm,
+                grad_p=grad_p,
+                hess_p=hess_p,
+                grid=grid,
+                grid_vals=grid_vals,
+                epsilon=1e100,
+                best_point=best_point,
+                best_val=best_val,
+                q_u=q_u,
             )
+            if self.mode=="single":
+                u_grid = Measure()
+                grid_initial = grid.copy()
+                grid_vals_initial = grid_vals
+            phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+            success = phi_val >= epsilon
             if success:
-                return self.post_process_global_search(
-                    success, grid, grid_vals, best_point, best_val
-                )
+                if self.mode=="single":
+                    success_initial = success
+                else:
+                    return self.post_process_global_search(
+                        success, grid, grid_vals, best_point, best_val
+                    )
 
         success, grid, grid_vals, best_point, best_val = self.get_grid(
-            u, p_norm, grad_p, q_u, epsilon, temperature
+            u_grid, p_norm, grad_p, q_u, epsilon, temperature
         )
-        if success:
+        if success or success_initial:
+            if len(grid_vals_initial):
+                grid = np.vstack([grid_initial, grid])
+                grid_vals = np.hstack([grid_vals_initial, grid_vals])
+                max_ind = np.argmax(grid_vals)
+                best_val = grid_vals[max_ind]
+                best_point = grid[max_ind].copy()
             return self.post_process_global_search(
                 success, grid, grid_vals, best_point, best_val
             )
 
         # Optimize the grid with Newton steps
-        success, grid, grid_vals, best_point, best_val = self.newton_steps(
-            p_norm, grad_p, hess_p, grid, grid_vals, epsilon, best_point, best_val, q_u
-        )
+        if self.acceleration:
+            success, grid, grid_vals, best_point, best_val = self.newton_steps(
+                p_norm, grad_p, hess_p, grid, grid_vals, epsilon, best_point, best_val, q_u
+            )
+        if len(grid_vals_initial):
+            grid = np.vstack([grid_initial, grid])
+            grid_vals = np.hstack([grid_vals_initial, grid_vals])
+            max_ind = np.argmax(grid_vals)
+            best_val = grid_vals[max_ind]
+            best_point = grid[max_ind].copy()
         return self.post_process_global_search(
             success, grid, grid_vals, best_point, best_val
         )

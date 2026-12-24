@@ -1,5 +1,5 @@
 # randomized-pdap
-Implementation of the randomized PDAP and NLGCG methods.
+Implementation of the randomized PDAP and NLGCG methods. Companion code for the paper [Sparse minimization over continuous dictionaries via randomized point insertion](https://arxiv.org/abs/2612.39022)
 
 To create a conda environment with the required dependencies, run the command
 ```

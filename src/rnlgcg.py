@@ -79,6 +79,7 @@ class RNLGCG:
         self.global_search_resolution = global_search_resolution
         self.grad_j_N = grad_j_N
         self.machine_precision = 2e-13
+        self.max_steps = 10000
         self.ssn_steps = ssn_steps
         self.newton_tolerance = newton_tolerance
         self.Omega_type = Omega_type
@@ -249,9 +250,9 @@ class RNLGCG:
             u, global_search_epsilon, q_u, p_u, temperature
         )
         del global_search
-        if mode == "lazy" and not success:
-            epsilon /= 2
         phi_val = max(self.M * (best_val - self.alpha), 0) + q_u
+        if phi_val < epsilon:
+            epsilon /= 2
         if phi_val > q_u:
             v = Measure(
                 support=found_points, coefficients=self.M * np.sign(p_u(found_points))
@@ -364,6 +365,7 @@ class RNLGCG:
         loss_values = []
         us = []
         while epsilon > tol and (time.perf_counter() - initial_time) < max_time:
+            epsilon = max(epsilon, self.machine_precision) # For single-sampling
             if len(u_plus.coefficients):
                 t = time.perf_counter()
                 u_coef = self.finite_dimensional_step(
@@ -468,7 +470,7 @@ class RNLGCG:
                 loss_values.append(None)
             us.append(u)
 
-            if abs(objective_values[-1] - optimum) < 1e-10:
+            if abs(objective_values[-1] - optimum) < 1e-10  or (tol>0 and k>self.max_steps):
                 break
 
             # GCG step
@@ -492,20 +494,20 @@ class RNLGCG:
             if log_results:
                 if self.test_F:
                     logging.info(
-                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, phi: {phi_val:.3E}, test_loss: {self.test_F(u):.3E} objective: {self.j(u):.14E}"
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, varphi: {phi_val:.3E}, test_loss: {self.test_F(u):.3E} objective: {self.j(u):.14E}"
                     )
                 else:
                     logging.info(
-                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, phi: {phi_val:.3E}, objective: {self.j(u):.14E}"
+                        f"{k}: choice: {choice_index}, lazy: {success}, support: {len(u.support)}, epsilon: {epsilon:.3E}, varphi: {phi_val:.3E}, objective: {self.j(u):.14E}"
                     )
             k += 1
         if self.test_F:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to test value {self.test_F(u):.3E} and objective value {objective_values[-1]:.14E} in {k} iterations"
             )
         else:
             logging.info(
-                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E}"
+                f"Converged in {times[-1]:.3E} seconds with sparsity {len(u.support)} to objective value {objective_values[-1]:.14E} and residual {(objective_values[-1]-optimum):.14E} in {k} iterations"
             )
         if log_results:
             logging.info(
